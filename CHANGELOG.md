@@ -4,6 +4,11 @@ All notable changes to VIctory Bogdy. Credits for the programs this one is based
 ported code, are in [NOTICE.md](NOTICE.md); their own history stays in their repositories and in this
 repository's Git history.
 
+## [2.4.0-vodka077-partial] - 2026-12-19
+
+### Changed
+- Merged the conflict-free parts of VODKA v0.7.7 Wave 1-3 into `bogdy-gpu`: `sparse.rs` (pressure-adaptive 0.5 s idle unmap), `queues.rs` (`split_async_prelude`, recent-compute gate), `shadow.rs` + `ownedslab.rs` (`owned_buffer`).
+- Build with `-C target-cpu=native` (i7-12700KF; AVX2/FMA/BMI2, no AVX-512).
 ## [2.4.0-jaxe1218] - 2026-12-19
 
 ### Changed

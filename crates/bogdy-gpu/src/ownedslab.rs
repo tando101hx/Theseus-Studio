@@ -221,6 +221,13 @@ fn place_owned<H: Clone>(
 /// Adapted from upstream#5400. Retain the heap on the resource
 /// itself before publishing it, including when it is a staging buffer
 /// whose lifetime can extend past the shadow's.
+/// A shadow's own copy placed with other small copies (place), zeroed when its heap is made.
+pub(crate) fn owned_buffer(size: u64) -> Option<(windows::Win32::Graphics::Direct3D12::ID3D12Resource, Placed)> {
+    let (heap, offset, placed) = place(size)?;
+    let buffer = crate::host::host()?.owned_title_buffer(size, Some((&heap, offset)))?;
+    crate::poolheap::hold(&buffer, &heap).then_some((buffer, placed))
+}
+
 pub(crate) fn shadow_buffer(size: u64, shared: bool) -> Option<(windows::Win32::Graphics::Direct3D12::ID3D12Resource, Placed)> {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if size == 0 || size > LARGEST || !crate::perf_flags::env_bool(&ON, "BOGDY_SHADOW_SLABS", "pool small shadow buffers") {
