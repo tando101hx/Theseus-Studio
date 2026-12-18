@@ -27,6 +27,9 @@
 | Insert | ViceHook reload plugins |
 | Home | OptiScaler menu |
 
+## Download / 下载
+
+Release 安装包（Windows, x64）：[Theseus-Studio-1.0-20261218.zip](https://github.com/tando101hx/Theseus-Studio/releases/download/v1.0/Theseus-Studio-1.0-20261218.zip) — 解压 `Theseus/` 后运行 `Theseus-Launcher.exe`。
 ## Build
 
 Requires Rust 1.98.1 (`x86_64-pc-windows-gnu`), LLVM-MinGW (UCRT x64) and DXC. See `docs/` and `Launcher/Build.ps1`.
