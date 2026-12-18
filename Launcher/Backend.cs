@@ -326,7 +326,7 @@ internal partial class StudioWindow : Window
         SetEnv(psi, "BOGDY_RT_HOLD_FRAMES", "60");
         SetEnv(psi, "BOGDY_SHADOW_SLABS", "0");
         SetEnv(psi, "BOGDY_SUBRENDER_WORKERS", "5");
-        SetEnv(psi, "BOGDY_SUBMIT_AHEAD", "1");
+        SetEnv(psi, "BOGDY_SUBMIT_AHEAD", "0");
         SetEnv(psi, "BOGDY_COPY_ON_GRAPHICS", "0");
         string shadowPack = Path.Combine(AppDir, "shader-night-studio");
         if (Directory.Exists(shadowPack) && Directory.GetFiles(shadowPack, "*.dxil").Length >= 86)
@@ -371,7 +371,10 @@ internal partial class StudioWindow : Window
         psi.RedirectStandardError = true;
         psi.StandardOutputEncoding = Encoding.UTF8;
         psi.StandardErrorEncoding = Encoding.UTF8;
-        psi.Arguments = mode == "prepare" ? "prepare"
+        string pjobs = Pref("prepare_jobs", "auto");
+        int pjn;
+        string pjArg = (int.TryParse(pjobs, out pjn) && pjn >= 1) ? (" --jobs " + pjn) : "";
+        psi.Arguments = mode == "prepare" ? ("prepare" + pjArg)
                                           : "run \"" + Path.Combine(GetGameFolder(), "game_scarlett_master.exe") +
                                                 "\" --execute --console series-x -- -skipToIIS";
         AddCommonEnv(psi);
@@ -388,6 +391,11 @@ internal partial class StudioWindow : Window
             SetEnv(psi,"BOGDY_XESS_FG",mult);
             SetEnv(psi,"VICTORY_XEFG_ENHANCED","1");
             SetEnv(psi,"BOGDY_MODS_DIR",Path.Combine(AppDir,"mods"));
+        {
+            string hap = Pref("haptics", "20");
+            if (hap == "off") { SetEnv(psi, "BOGDY_DS_HAPTICS", "0"); }
+            else { SetEnv(psi, "BOGDY_DS_HAPTICS", "1"); SetEnv(psi, "BOGDY_HAPTICS_GAIN_DB", hap); }
+        }
         }
         if (mode == "run" && File.Exists(Path.Combine(CacheDir,"pipelines","drawn-pipelines.txt"))) {
             SetEnv(psi, "BOGDY_LAZY_PIPELINES", "1");

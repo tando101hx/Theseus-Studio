@@ -470,6 +470,39 @@ internal partial class StudioWindow
     void GraphicsPage()
     {
         Profiles();
+        Section("手柄 · DualSense 原生震动强度");
+        string[] hv = { "off", "-6", "6", "14", "20" };
+        string[] hl = { "关", "低（−6 dB）", "中（+6 dB）", "高（+14 dB）", "强（+20 dB）" };
+        string hcur = Pref("haptics", "20");
+        int hi = Array.IndexOf(hv, hcur); if (hi < 0) hi = 4;
+        var hRow = Row();
+        Add(hRow, Btn(hl[hi], delegate
+        {
+            int next = (Array.IndexOf(hv, Pref("haptics", "20")) + 1) % hv.Length;
+            if (next < 0) next = 0;
+            string v = hv[next];
+            WriteAtomic(ConfigFile, Put(File.Exists(ConfigFile) ? File.ReadAllText(ConfigFile) : "", "studio.haptics", v));
+            legacy["studio.haptics"] = v;
+            Render();
+        }, 170, true));
+        Add(hRow, T("点击切换：关 / 低 / 中 / 高 / 强（下次启动生效）", 12, muted));
+        Add(body, hRow, 0);
+        Section("预热 / 编译并行线程数");
+        string[] jv = { "auto", "4", "8", "12", "16", "24" };
+        string[] jl = { "自动", "4 线程", "8 线程", "12 线程", "16 线程", "24 线程" };
+        int ji = Array.IndexOf(jv, Pref("prepare_jobs", "auto")); if (ji < 0) ji = 0;
+        var jRow = Row();
+        Add(jRow, Btn(jl[ji], delegate
+        {
+            int next = (Array.IndexOf(jv, Pref("prepare_jobs", "auto")) + 1) % jv.Length;
+            if (next < 0) next = 0;
+            string v = jv[next];
+            WriteAtomic(ConfigFile, Put(File.Exists(ConfigFile) ? File.ReadAllText(ConfigFile) : "", "studio.prepare_jobs", v));
+            legacy["studio.prepare_jobs"] = v;
+            Render();
+        }, 170, true));
+        Add(jRow, T("只影响「预热着色器」的并行度（直接点切换）；机器核多/内存大可调高", 12, muted));
+        Add(body, jRow, 0);
         Add(body,Btn("MOD 管理   ·   修改器与插件    →",()=>Go(4),260,false,36),6);
         var grid = new UniformGrid { Columns = 3, Margin = new Thickness(0, 0, -10, 0) };
         foreach (string key in keys)

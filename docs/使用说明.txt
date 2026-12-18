@@ -9,3 +9,8 @@ F9 性能面板 / F10 画面设置 / F2 修改器（需开启插件）；修改�
 首帧 RT 保护：只在首次进入世界时生效，开地图 / 设置菜单 / 保存不再重新触发（BOGDY_RT_HOLD_GAP=30 可恢复旧行为）。
 存档/缓存/日志在文件管理页查看；更改缓存位置可移动缓存到其他盘。启动前请退出旧版程序，不要同时开两版。
 基于 VIctory Bogdy 2.4.0 修改；DualSense 模块移植自 VODKA-071-DualSense-USB-R4（cuddlyblanket/larp-frontier，GPL 条款见 COPYING/NOTICE）；XeSS 多帧使用 OptiScaler 与 MFG Unlocker。源码见 Theseus-source.zip。
+--- 2026-12-18 晚间更新 ---
+- 修改器热键调整：菜单 F2、幽灵模式 F12、第一人称 F3、clean F4；手柄呼出为 RB+下（RB+Down）。
+- 启动器默认关闭提交提前（BOGDY_SUBMIT_AHEAD=0），减少长时间游玩后 GPU 卡死/掉设备风险。
+- RT 首帧保护改为：首次进世界 + 每次完整 TLAS 重建时重新 hold 60 帧；开地图/设置/保存不再触发。
+- 画面设置页新增：手柄·DualSense 原生震动强度（关/低/中/高/强，写 BOGDY_HAPTICS_GAIN_DB）、预热/编译并行线程数（自动/4/8/12/16/24，传 --jobs 给 prepare）。

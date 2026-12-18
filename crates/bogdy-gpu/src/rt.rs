@@ -1768,7 +1768,13 @@ const RT_HOLD_GAP: u64 = 30;
 /// Radeon, 0 elsewhere) from the first frame that traces, and again from the first trace after
 /// `RT_HOLD_GAP` frames with none. Ported from VGLALALA/vodka-rdna aa1e59c via upstream
 /// skuza-oss/vodka PR #3063.
+/// Set by a full top-level structure build (a world load or scene rebuild): the next tracing
+/// dispatches are held back again ([`rt_held`]), instead of re-arming on a frame gap (the map,
+/// the settings menu or a save are not loads).
+static REARM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn rt_held() -> bool {
+
     static FRAMES: OnceLock<u64> = OnceLock::new();
     let frames = *FRAMES.get_or_init(|| {
         let n = rt_hold_frames(
@@ -1802,6 +1808,11 @@ fn rt_held() -> bool {
     let old = START.load(Ordering::Acquire);
     if last != u64::MAX && now <= last { return now < old.saturating_add(frames); }
     let (mut start, mut held) = rt_hold_window(now, last, old, frames);
+    if REARM.swap(false, Ordering::AcqRel) && frames > 0 && (last == u64::MAX || now > last.saturating_add(5)) {
+        start = now;
+        held = true;
+        tracing::info!(now, "RT transition: top-level structure rebuilt; hold re-armed");
+    }
     if start == now {
         let end = MAP_FRAME.load(Ordering::Acquire);
         let begin = MAP_BEGIN.load(Ordering::Acquire);
@@ -2878,7 +2889,9 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
             jobs.push(job);
         }
     }
+    let top_full = jobs.iter().any(|j| j.top && (j.flags & PERFORM_UPDATE) == 0);
     record(list, jobs, false);
+    if top_full { REARM.store(true, Ordering::Release); }
 }
 
 /// The scratch the title gave the build of the structure at `dest`: its address `at` in the
