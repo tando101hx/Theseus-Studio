@@ -1,0 +1,18 @@
+# build output
+target/
+*.exe
+*.dll
+*.pdb
+*.zip
+*.7z
+*.rar
+# shader replacement HLSL/DXIL (large; shipped in the release package)
+shaders/
+# runtime data
+logs/
+mods/
+data/
+cache/
+*.log
+.fuse_hidden*
+__pycache__/

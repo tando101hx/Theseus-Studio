@@ -1,0 +1,11 @@
+﻿Theseus Studio 1.0  |  AMD RDNA4  |  社区测试版（2026-12-18）
+完整解压至独立文件夹，双击 Theseus-Launcher.exe。不要在压缩包内运行。
+页面：01 启动中心 / 02 画面设置 / 03 性能分析 / 04 文件管理 / 05 MOD 管理 / 06 键位设置 / 07 运行环境。
+首次使用：文件管理 → 更改游戏目录 → 选择含 game_scarlett_master.exe 的目录 → 选画质档 → 预热着色器 → 等待结束 → 启动游戏。
+键位设置：开关项直接点切换（开/关），三态项（载具镜头回正）自动/关/开，按键项点一下后按新键（Esc 取消），保存后写回 bindings.ini。
+MOD 管理：mods 文件夹需要 ViceHook.dll + BogdyMenu.asi 一起放（BogdyMenu 数据文件夹保留），否则只有界面、功能不生效；可放到 Theseus\mods 或 游戏目录\mods，支持一层子文件夹。
+DualSense：USB 走原生震动（默认 +20 dB，BOGDY_HAPTICS_GAIN_DB 可调），蓝牙走 HID 报告；游戏目录或启动器目录需有 SDL3.dll。
+F9 性能面板 / F10 画面设置 / F2 修改器（需开启插件）；修改器幽灵模式已改 F12，不再与 F9 冲突。
+首帧 RT 保护：只在首次进入世界时生效，开地图 / 设置菜单 / 保存不再重新触发（BOGDY_RT_HOLD_GAP=30 可恢复旧行为）。
+存档/缓存/日志在文件管理页查看；更改缓存位置可移动缓存到其他盘。启动前请退出旧版程序，不要同时开两版。
+基于 VIctory Bogdy 2.4.0 修改；DualSense 模块移植自 VODKA-071-DualSense-USB-R4（cuddlyblanket/larp-frontier，GPL 条款见 COPYING/NOTICE）；XeSS 多帧使用 OptiScaler 与 MFG Unlocker。源码见 Theseus-source.zip。
