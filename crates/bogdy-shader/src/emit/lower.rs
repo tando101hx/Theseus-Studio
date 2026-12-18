@@ -382,6 +382,8 @@ pub(crate) struct Parts<'a> {
 enum Stop {
     /// A phi whose incoming value has no DXIL form was read: redo with it missing.
     Retry(Value, Why),
+    /// Every phi one round of [Lower::fill_phis] found so, in its order: redo with all of them missing.
+    RetryAll(Vec<(Value, Why)>),
     /// Branches a stripped form left out (by block) with a meeting of the group behind
     /// them: redo with the whole group asked there whether a lane is left ([`Lower::gone`]);
     /// and those behind which lanes may not leave loops on their own ([`Lower::exit`]);
@@ -1110,6 +1112,17 @@ pub(crate) fn lower(parts: &Parts) -> Result<Lowered, ShaderError> {
                     });
                 }
             }
+            Err(Stop::RetryAll(list)) => {
+                if list.iter().any(|(v, _)| bad.contains_key(v)) {
+                    return Err(ShaderError::Unsupported {
+                        offset: 0,
+                        what: "a phi that does not settle",
+                    });
+                }
+                for (v, why) in list {
+                    bad.entry(v).or_insert(why);
+                }
+            }
             Err(Stop::Ask(sites, held, own)) => {
                 let before = ask.len() + together.len() + wavewise.len();
                 ask.extend(sites);
@@ -1497,6 +1510,10 @@ struct Lower<'a> {
     /// Loop headers' iteration counters (see [`LOOP_LIMIT`]): the phi by
     /// IR block, and its incoming (value, DXIL block) pairs.
     counters: HashMap<usize, (V, Vec<(V, usize)>)>,
+    /// Loops whose latches are jumps, with the limit tested at a way out of the loop
+    /// ([`Self::fold_limits`]): the way's IR block -> (loop header, the block the branch goes to
+    /// when the loop is left).
+    loop_ways: HashMap<usize, (usize, usize)>,
     /// `BOGDY_LOOP_EXIT` ([`super::loop_exit`]): latches (IR blocks that only jump back to a
     /// counted header) whose one predecessor counted the iteration and folded the limit into
     /// its own exit branch ([`Self::folded_latch`]), with the count they carry back.
@@ -2110,6 +2127,42 @@ thread_local! {
 /// those whose lanes all go on (the kill sits where a quad's lanes may be apart).
 pub(super) fn take_live_quads() -> [u32; 2] {
     LIVE_QUADS.take()
+}
+
+/// Whether a state seen before (seen, each as its conditions sorted without repeats) holds only
+/// conditions known holds too, so known reaches no edge it did not; else known sorted,
+/// deduplicated. Looked up by each subset of known rather than against every state seen: a
+/// program with thousands of states for one join spent seconds in that scan; the answer is the
+/// scan's.
+fn not_covered<T: Ord + Copy + std::hash::Hash>(
+    seen: &HashSet<Vec<T>>,
+    known: &[T],
+) -> Option<Vec<T>> {
+    let mut set = known.to_vec();
+    set.sort_unstable();
+    set.dedup();
+    let covered = (0u32..1 << set.len()).any(|mask| {
+        let subset: Vec<T> = set
+            .iter()
+            .enumerate()
+            .filter(|&(j, _)| mask >> j & 1 == 1)
+            .map(|(_, &c)| c)
+            .collect();
+        seen.contains(&subset)
+    });
+    (!covered).then_some(set)
+}
+
+/// `BOGDY_LOOP_FOLD`: `0` / `off` off; `all` / `1` every program; unset the group (compute and
+/// mesh) programs with a barrier, where a lane stopped at the iteration limit can leave the
+/// group waiting at a barrier behind the loop.
+fn loop_fold_mode() -> u8 {
+    static MODE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| match std::env::var("BOGDY_LOOP_FOLD").ok().as_deref() {
+        Some("0") | Some("off") | Some("false") | Some("no") => 0,
+        Some("all") | Some("1") | Some("on") => 2,
+        _ => 1,
+    })
 }
 
 fn need(block: usize) {
@@ -4276,6 +4329,7 @@ impl<'a> Lower<'a> {
             section_out: HashSet::new(),
             code_table: None,
             counters: HashMap::new(),
+            loop_ways: HashMap::new(),
             latch_next: HashMap::new(),
             stuck: None,
             abort: None,
@@ -4970,6 +5024,7 @@ impl<'a> Lower<'a> {
         }
         self.cur = self.s.entry;
         self.find_sections();
+        self.fold_limits();
         self.inputs()?;
         if self.s.pixel && QUAD_MASK.get() {
             let position = self.s.inputs.iter().position(|e| e.kind == 3).expect("declared in `Lower::new`");
@@ -16364,6 +16419,15 @@ impl<'a> Lower<'a> {
                 self.counters.get_mut(&t).expect("header").1.push((next, c));
                 Term::Br(self.block[t].expect("reachable"))
             }
+            LaneExit::Jump(t)
+                if self.counters.contains_key(&t)
+                    && self.rpo[t] <= self.rpo[b]
+                    && self.loop_ways.values().any(|&(h, _)| h == t) =>
+            {
+                // The limit is tested where the loop leaves (`fold_limits`): the count only.
+                let _ = self.count_iteration(t, pred::IULT);
+                Term::Br(self.block[t].expect("reachable"))
+            }
             LaneExit::Jump(t) if self.counters.contains_key(&t) && self.rpo[t] <= self.rpo[b] => {
                 let ok = self.count_iteration(t, pred::IULT);
                 let abort = self.abort_block();
@@ -16500,6 +16564,22 @@ impl<'a> Lower<'a> {
                     self.s.m.bin(self.cur, Bin::Or, cond, stop)
                 } else {
                     cond
+                };
+                // A loop closed by jumps leaves here at the limit too (`fold_limits`): its
+                // count against the limit joins this way out's test.
+                let cond = match self.loop_ways.get(&b).copied() {
+                    Some((h, out)) => {
+                        let count = self.counters[&h].0;
+                        let limit = self.iteration_limit();
+                        if out == taken {
+                            let stop = self.s.m.cmp(self.cur, pred::IUGE, count, limit);
+                            self.s.m.bin(self.cur, Bin::Or, cond, stop)
+                        } else {
+                            let ok = self.s.m.cmp(self.cur, pred::IULT, count, limit);
+                            self.s.m.bin(self.cur, Bin::And, cond, ok)
+                        }
+                    }
+                    None => cond,
                 };
                 // Critical edges get a block of their own, so loops have
                 // dedicated exits and preheaders as DXC emits them.
@@ -16685,6 +16765,102 @@ impl<'a> Lower<'a> {
         self.s.m.i32(limit)
     }
 
+    /// Fold the iteration limit into a way out of loops whose latches are jumps
+    /// (`BOGDY_LOOP_FOLD`), as jaxe's `fold_limits` does: such a loop tested the limit at its
+    /// jump and left the program from there ([`Self::abort_block`]), so a lane stopped at the
+    /// limit never reached a group barrier behind the loop and the group waited for it (a
+    /// compute or mesh GPU reset); the limit test sits on a branch that leaves the loop now and
+    /// the lane goes on with the others. A loop `folded_latch` (`BOGDY_LOOP_EXIT`) already
+    /// limits at its latch is left to it.
+    fn fold_limits(&mut self) {
+        let mode = loop_fold_mode();
+        if mode == 0 {
+            return;
+        }
+        let (p, st) = (self.x.p, self.x.st);
+        if mode == 1
+            && (self.s.pixel
+                || !p.blocks.iter().any(|blk| blk.insts.iter().any(|i| i.name() == "s_barrier")))
+        {
+            return;
+        }
+        let n = p.blocks.len();
+        let order = crate::ir::reverse_postorder(&p.blocks);
+        let mut index = vec![usize::MAX; n];
+        for (i, &b) in order.iter().enumerate() {
+            index[b] = i;
+        }
+        let idom = crate::ir::idoms(&p.blocks, &order, &index);
+        let dominates = |a: usize, mut b: usize| loop {
+            if a == b {
+                return true;
+            }
+            let up = idom[b];
+            if up == usize::MAX || up == b {
+                return false;
+            }
+            b = up;
+        };
+        let mut headers: Vec<usize> = self.counters.keys().copied().collect();
+        headers.sort_unstable();
+        for h in headers {
+            let latches: Vec<usize> = p.blocks[h]
+                .preds
+                .iter()
+                .copied()
+                .filter(|&q| index[q] != usize::MAX && index[h] <= index[q])
+                .collect();
+            if latches.is_empty() || !latches.iter().all(|&q| st.exits[q] == LaneExit::Jump(h)) {
+                continue;
+            }
+            let already = latches.iter().any(|&q| {
+                let preds = &p.blocks[q].preds;
+                if preds.len() != 1 || self.block[preds[0]].is_none() {
+                    return false;
+                }
+                let from = preds[0];
+                match st.exits[from] {
+                    LaneExit::Branch {
+                        taken, not_taken, ..
+                    } => {
+                        (taken == q && self.folded_latch(from, taken, not_taken).is_some())
+                            || (not_taken == q
+                                && self.folded_latch(from, not_taken, taken).is_some())
+                    }
+                    _ => false,
+                }
+            });
+            if already {
+                continue;
+            }
+            let mut body = vec![false; n];
+            body[h] = true;
+            let mut stack = latches.clone();
+            while let Some(x) = stack.pop() {
+                if body[x] || index[x] == usize::MAX {
+                    continue;
+                }
+                body[x] = true;
+                stack.extend(p.blocks[x].preds.iter().copied());
+            }
+            let way = (0..n)
+                .filter(|&e| body[e] && !self.loop_ways.contains_key(&e))
+                .filter(|&e| latches.iter().all(|&q| dominates(e, q)))
+                .filter_map(|e| match st.exits[e] {
+                    LaneExit::Branch {
+                        taken, not_taken, ..
+                    } if body[taken] != body[not_taken] => {
+                        Some((e, if body[taken] { not_taken } else { taken }))
+                    }
+                    _ => None,
+                })
+                .max_by_key(|&(e, _)| index[e]);
+            if let Some((e, out)) = way {
+                self.loop_ways.insert(e, (h, out));
+            }
+        }
+    }
+
     /// The block a lane stopped by [`LOOP_LIMIT`] leaves through.
     fn abort_block(&mut self) -> usize {
         if let Some(a) = self.abort {
@@ -16735,6 +16911,7 @@ impl<'a> Lower<'a> {
     /// of a loop holding the first join, whose value dominates that edge, so a condition
     /// names the same values on both edges; the control flow is reducible.) An edge the
     /// program's own rules name for the join's register (`by_hash::Unread`) is dead.
+    /// The edges over which a join is read ([Self::read_phis]): see `not_covered` for the states.
     fn live_edges(&self) -> HashSet<(Value, usize)> {
         const MAX_KNOWN: usize = 4;
         let (p, st) = (self.x.p, self.x.st);
@@ -16743,7 +16920,7 @@ impl<'a> Lower<'a> {
         let mut work: std::collections::VecDeque<(Value, Vec<(Bool, bool)>)> =
             roots.into_iter().map(|v| (v, Vec::new())).collect();
         let mut live = HashSet::new();
-        let mut seen = HashMap::<Value, Vec<Vec<(Bool, bool)>>>::new();
+        let mut seen = HashMap::<Value, HashSet<Vec<(Bool, bool)>>>::new();
         let mut meets = crate::structure::Meets::default();
         while let Some((v, known)) = work.pop_front() {
             let Some(&(b, i)) = self.phi_at.get(&v) else {
@@ -16751,10 +16928,10 @@ impl<'a> Lower<'a> {
             };
             let done = seen.entry(v).or_default();
             // Known of fewer lanes than before: nothing new is live.
-            if done.iter().any(|d| d.iter().all(|c| known.contains(c))) {
+            let Some(conditions) = not_covered(done, &known) else {
                 continue;
-            }
-            done.push(known.clone());
+            };
+            done.insert(conditions);
             for (n, &q) in p.blocks[b].preds.iter().enumerate() {
                 if self.tail[q].is_none() {
                     continue;
@@ -16893,6 +17070,9 @@ impl<'a> Lower<'a> {
         // is never read.
         let live = self.live_edges();
         marked.get_or_insert(self.read_phis.len());
+        // Every join read over an edge whose value has no DXIL form: all are redone missing at
+        // once ([Stop::RetryAll]), not one per attempt (a program was lowered 109 times).
+        let mut failed: Vec<(Value, Why)> = Vec::new();
         for (v, b, i) in std::mem::take(&mut self.data_phis) {
             let phi = &p.blocks[b].phis[i];
             let bit = phi.reg == Reg::Scc;
@@ -16941,7 +17121,14 @@ impl<'a> Lower<'a> {
                     {
                         match self.mask_dword(arg) {
                             Ok(x) => x,
-                            Err(why) => return Err(Stop::Retry(phi.value, why)),
+                            Err(why) => {
+                                failed.push((phi.value, why));
+                                if bit {
+                                    self.s.m.bool(false)
+                                } else {
+                                    self.s.m.i32(0)
+                                }
+                            }
                         }
                     }
                     // SCC of a mask operation ("some lane is left") joined with a scalar test:
@@ -16963,21 +17150,49 @@ impl<'a> Lower<'a> {
                             for &other in p.blocks[b].preds.iter().filter(|&&o| o != q) {
                                 need(other);
                             }
-                            return Err(Stop::Retry(phi.value, LANE_MASK));
-                        }
-                        match self.scc_some(arg) {
-                            Ok(x) => x,
-                            Err(why) => return Err(Stop::Retry(phi.value, why)),
+                            failed.push((phi.value, LANE_MASK));
+                            if bit {
+                                self.s.m.bool(false)
+                            } else {
+                                self.s.m.i32(0)
+                            }
+                        } else {
+                            match self.scc_some(arg) {
+                                Ok(x) => x,
+                                Err(why) => {
+                                    failed.push((phi.value, why));
+                                    if bit {
+                                        self.s.m.bool(false)
+                                    } else {
+                                        self.s.m.i32(0)
+                                    }
+                                }
+                            }
                         }
                     }
                     (Some(Val::Bit(_)), false) if read => {
-                        return Err(Stop::Retry(phi.value, "an SCC joined with SGPR values"));
+                        failed.push((phi.value, "an SCC joined with SGPR values"));
+                        if bit {
+                            self.s.m.bool(false)
+                        } else {
+                            self.s.m.i32(0)
+                        }
                     }
                     (Some(Val::Missing(why)), _) if read => {
-                        return Err(Stop::Retry(phi.value, why));
+                        failed.push((phi.value, why));
+                        if bit {
+                            self.s.m.bool(false)
+                        } else {
+                            self.s.m.i32(0)
+                        }
                     }
                     _ if read => {
-                        return Err(Stop::Retry(phi.value, "a join of mismatched values"));
+                        failed.push((phi.value, "a join of mismatched values"));
+                        if bit {
+                            self.s.m.bool(false)
+                        } else {
+                            self.s.m.i32(0)
+                        }
                     }
                     (val, _) => {
                         zeroed.push((
@@ -16999,6 +17214,9 @@ impl<'a> Lower<'a> {
                 incoming.push((x, qb));
             }
             self.s.m.set_phi(v, incoming);
+        }
+        if !failed.is_empty() {
+            return Err(Stop::RetryAll(failed));
         }
         for (v, b, i) in std::mem::take(&mut self.free_phis) {
             let phi = &p.blocks[b].phis[i];

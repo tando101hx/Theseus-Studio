@@ -4,6 +4,12 @@ All notable changes to VIctory Bogdy. Credits for the programs this one is based
 ported code, are in [NOTICE.md](NOTICE.md); their own history stays in their repositories and in this
 repository's Git history.
 
+## [2.4.0-jaxe1218] - 2026-12-19
+
+### Changed
+- Shader translation: `live_edges` state dedup is a subset lookup (`not_covered`) instead of a scan over every state seen (Jaxe 2026.12.18.5), and a round's failing phis are retried all at once (`Stop::RetryAll`) instead of one per attempt.
+- `BOGDY_LOOP_FOLD` (new): `0`/`off` off, `all`/`1` every program, unset only non-pixel programs with an `s_barrier`. Loops closed by jumps fold their iteration limit into a way out (`fold_limits`, Jaxe 2026.12.18.5), so a lane stopped at the limit no longer leaves the program from inside the loop and strands the group at a barrier behind it (compute/mesh GPU resets); also lowers VGPR use where the loops were not folded.
+- `BOGDY_HEAP_NONUNIFORM` default host list now includes the decal program `3e28ebd6128bd351` on every AMD vendor, not only RDNA 2 (Jaxe 2026.12.18.7 damage-effect fix).
 ## [2.4.0-rthold] - 2026-12-16
 
 ### Fixed
