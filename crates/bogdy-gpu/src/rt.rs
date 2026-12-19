@@ -112,6 +112,56 @@ use crate::askwhy::{Ask, Who};
 use crate::host::{HostList, host, transition};
 use crate::sparse::{Class, Span, Sparse};
 
+// Theseus 2.0: the F10 ray-tracing preset's host half (`lite`/`off`, V2.1's
+// `set_lite`): moving bottom levels are refitted every other frame.
+static LITE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Bottom-level updates left for a later frame (lite preset).
+static REFITS_SKIPPED: AtomicU64 = AtomicU64::new(0);
+
+/// The ray-tracing preset's host half, at once: `true` refits moving bottom
+/// levels every other frame (`BOGDY_RT_REFIT_EVERY` wins where set).
+pub fn set_lite(on: bool) {
+    if LITE.swap(on, std::sync::atomic::Ordering::Relaxed) != on {
+        tracing::info!(lite = on, every = refit_every(), "host ray tracing: bottom-level update rate");
+    }
+}
+
+/// Frames between two updates (refits) of one bottom level: `BOGDY_RT_REFIT_EVERY=N`
+/// (1 to 8), else 2 with the lite preset, else 1 (every frame, as the title asks).
+pub fn refit_every() -> u64 {
+    static ASKED: OnceLock<Option<u64>> = OnceLock::new();
+    let asked = *ASKED.get_or_init(|| {
+        std::env::var("BOGDY_RT_REFIT_EVERY")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map(|n| n.clamp(1, 8))
+    });
+    asked.unwrap_or(if LITE.load(std::sync::atomic::Ordering::Relaxed) { 2 } else { 1 })
+}
+
+fn skip_refit_with(every: u64, dest: u64, frame: u64) -> bool {
+    every > 1 && (frame + (dest >> 8)) % every != 0
+}
+
+/// With [`refit_every`] above 1, an update of a standing lower level waits for
+/// a later frame (staggered by its address).
+fn refit_waits(every: u64, dest: u64, inputs: u64) -> bool {
+    if every <= 1 {
+        return false;
+    }
+    let Ok(h) = header(inputs) else { return false };
+    if h.top || h.flags & 0x20 == 0 || !skip_refit_with(every, dest, crate::queue::presented()) {
+        return false;
+    }
+    map_read().as_ref().and_then(|m| m.get(&dest)).is_some_and(|s| !s.top && s.updatable)
+}
+
+/// Bottom-level updates left for a later frame since the last call.
+pub fn refits_skipped_take() -> u64 {
+    REFITS_SKIPPED.swap(0, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The pool's size, `BOGDY_RT_POSITIONS_MB` (MiB, 1 to 4095: a pool offset is a dword),
 /// default [`POOL_MB`]. The triangles alive are not known before a run counts them; the report
 /// says the pool's most used.
@@ -3774,6 +3824,12 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
         let d = descs as u64 + i * 80;
         let Some(dest) = read::<u64>(d).filter(|&a| a != 0) else { continue };
         let posts = post_asks(d);
+        // Theseus 2.0: the lite preset: an update of a moving bottom level waits a frame.
+        let every = refit_every();
+        if refit_waits(every, dest, d + 8) {
+            REFITS_SKIPPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            continue;
+        }
         if let Some(mut job) = job(dest, d + 8) {
             job.posts = posts;
             size_job(ready, &mut job);

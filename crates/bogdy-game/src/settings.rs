@@ -101,6 +101,128 @@ pub enum Target {
     StickSensitivity(Stick),
     /// How one of the pad's sticks answers small moves: 0 linear, 1 quadratic.
     StickCurve(Stick),
+    /// One of the layer's switches the settings file can also give
+    /// (`bogdy_core::switches`): the choice's text is the switch's value,
+    /// read by the part of the layer it changes ([`Switch`]).
+    Switch(Switch),
+    /// Theseus: ray-tracing preset: 0 off, 1 lite, 2 full (the title's own).
+    RtPreset,
+    /// Theseus: picture mode (`VICTORY_PICTURE_MODE`, [`PICTURE_MODES`]).
+    PictureMode,
+    /// Theseus: a value the launcher gives through its variable, shown read-only.
+    Readout,
+}
+
+/// The switches the menu can give ([`Target::Switch`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Switch {
+    /// The overlay's language (`bogdy_core::i18n`): auto (the system's), en, es, zh-CN.
+    Language,
+    /// Ultrawide: auto, on, off (`apps/bogdy` mods, read before the title starts).
+    Ultrawide,
+    /// AMD Anti-Lag 2 (`bogdy_gpu::antilag`).
+    AntiLag2,
+    /// AMD Anti-Lag 2's own frame limit (`bogdy_gpu::antilag`, 0 none).
+    AntiLag2MaxFps,
+    /// Present at the display's refresh (`bogdy_gpu::host`, `BOGDY_VSYNC`).
+    Vsync,
+    /// Host ray tracing on the hardware or off (`bogdy_gpu::rt`, `BOGDY_RT`).
+    HostRt,
+    /// The FSR upscaler version the runtime makes (`bogdy_gpu::fsr`).
+    FsrVersion,
+    /// FSR frame generation without the HUD in its input.
+    FsrHudless,
+    /// The least anisotropy of anisotropic samplers (`bogdy_gpu::sampler`).
+    Anisotropy,
+    /// DLSS's preset (`bogdy_gpu::dlss`).
+    DlssPreset,
+    /// DualSense adaptive triggers, haptics and lightbar (`bogdy_hle` gameinput).
+    DsTriggers,
+    DsHaptics,
+    DsLightbar,
+    /// Each DualSense trigger's effect strength.
+    DsStrengthLeft,
+    DsStrengthRight,
+    /// The dynamic weather fixes (`apps/bogdy` `weather`).
+    WeatherFix,
+    /// The finished picture's exposure offset in EV (`bogdy_gpu::planes`).
+    Exposure,
+    /// Discord Rich Presence (`bogdy_hle::discord`), on by default.
+    DiscordPresence,
+    /// The intro videos skipped (`bogdy_hle::modules::bink`).
+    SkipIntro,
+    /// FPS mode (`bogdy_hle` population): off, on, max.
+    FpsMode,
+    /// NVIDIA cards only: NVAPI CPU-visible card memory (`bogdy_gpu::nvapi`).
+    NvapiCvv,
+    /// What gamepad button [`PAD_BUTTON_NAMES`]`[n]` gives the title.
+    PadButton(u8),
+}
+
+/// The gamepad buttons a [`Switch::PadButton`] remaps, by index (Xbox layout).
+pub const PAD_BUTTON_NAMES: [&str; 14] =
+    ["A", "B", "X", "Y", "LB", "RB", "LS", "RS", "View", "Menu", "Up", "Down", "Left", "Right"];
+
+/// Each [`Switch::PadButton`]'s variable.
+pub const PAD_SWITCHES: [&str; 14] = [
+    "VICTORY_PAD_A", "VICTORY_PAD_B", "VICTORY_PAD_X", "VICTORY_PAD_Y",
+    "VICTORY_PAD_LB", "VICTORY_PAD_RB", "VICTORY_PAD_LS", "VICTORY_PAD_RS",
+    "VICTORY_PAD_VIEW", "VICTORY_PAD_MENU", "VICTORY_PAD_UP", "VICTORY_PAD_DOWN",
+    "VICTORY_PAD_LEFT", "VICTORY_PAD_RIGHT",
+];
+
+impl Switch {
+    /// The switch's variable.
+    pub const fn var(self) -> &'static str {
+        match self {
+            Switch::Language => "BOGDY_LANGUAGE",
+            Switch::Ultrawide => "BOGDY_ULTRAWIDE",
+            Switch::AntiLag2 => "VICTORY_ANTILAG2",
+            Switch::AntiLag2MaxFps => "VICTORY_ANTILAG2_MAX_FPS",
+            Switch::Vsync => "BOGDY_VSYNC",
+            Switch::HostRt => "BOGDY_RT",
+            Switch::FsrVersion => "BOGDY_FSR_VERSION",
+            Switch::FsrHudless => "BOGDY_FSR_HUDLESS",
+            Switch::Anisotropy => "BOGDY_ANISOTROPY",
+            Switch::DlssPreset => "BOGDY_DLSS_PRESET",
+            Switch::DsTriggers => "BOGDY_DS_TRIGGERS",
+            Switch::DsHaptics => "BOGDY_DS_HAPTICS",
+            Switch::DsLightbar => "BOGDY_DS_LIGHTBAR",
+            Switch::DsStrengthLeft => "BOGDY_DS_TRIGGER_STRENGTH_L",
+            Switch::DsStrengthRight => "BOGDY_DS_TRIGGER_STRENGTH_R",
+            Switch::WeatherFix => "BOGDY_WEATHER_FIX",
+            Switch::Exposure => "BOGDY_EXPOSURE",
+            Switch::DiscordPresence => "VICTORY_DISCORD_PRESENCE",
+            Switch::SkipIntro => "VICTORY_SKIP_INTRO",
+            Switch::FpsMode => "BOGDY_FPS_MODE",
+            Switch::NvapiCvv => "BOGDY_CVV",
+            Switch::PadButton(n) => PAD_SWITCHES[n as usize],
+        }
+    }
+
+    /// The value given while the option is at default (`None`: none, the
+    /// reader's own default).
+    pub const fn default_value(self) -> Option<&'static str> {
+        match self {
+            Switch::Language => Some("auto"),
+            Switch::Ultrawide => Some("auto"),
+            Switch::AntiLag2 | Switch::FsrHudless | Switch::AntiLag2MaxFps | Switch::Vsync => Some("off"),
+            Switch::HostRt => Some("hardware"),
+            Switch::FsrVersion => Some("newest"),
+            Switch::Anisotropy => Some("game"),
+            Switch::DlssPreset => Some("K"),
+            Switch::DsTriggers => Some("on"),
+            Switch::DsHaptics => Some("auto"),
+            Switch::DsLightbar => Some("game"),
+            Switch::DsStrengthLeft => Some("strong"),
+            Switch::DsStrengthRight => Some("medium"),
+            Switch::WeatherFix | Switch::SkipIntro => Some("off"),
+            Switch::DiscordPresence => Some("on"),
+            Switch::Exposure => Some("0.0"),
+            Switch::FpsMode | Switch::NvapiCvv => Some("off"),
+            Switch::PadButton(n) => Some(PAD_BUTTON_NAMES[n as usize]),
+        }
+    }
 }
 
 /// One of the pad's sticks ([`Target::StickSensitivity`], [`Target::StickCurve`]).
@@ -144,7 +266,16 @@ impl Target {
             | Target::TrafficDensity
             | Target::PanelScale
             | Target::StickSensitivity(_) => Some("100%"),
+            Target::Switch(s) => s.default_value(),
+            Target::RtPreset => Some("full"),
+            Target::PictureMode => Some("custom"),
+            Target::Readout => Some("launcher"),
         }
+    }
+
+    /// Theseus: whether the row is read-only (shown, never written).
+    pub fn read_only(self) -> bool {
+        matches!(self, Target::Readout)
     }
 
     /// Whether it sets fields of the title's settings block (else it is one
@@ -177,7 +308,11 @@ impl Target {
             | Target::RainFix
             | Target::PerfAlerts
             | Target::StickSensitivity(_)
-            | Target::StickCurve(_) => false,
+            | Target::StickCurve(_)
+            | Target::Switch(_)
+            | Target::RtPreset
+            | Target::PictureMode
+            | Target::Readout => false,
         }
     }
 }
@@ -368,6 +503,12 @@ macro_rules! numbers {
 }
 
 const SWITCH: &[Choice] = &[c("off", 0.0), c("on", 1.0)];
+/// Theseus: what each gamepad button can give the game (itself, or another button).
+const PAD_CHOICES: &[Choice] = &[
+    c("-", 0.0), c("A", 1.0), c("B", 2.0), c("X", 3.0), c("Y", 4.0), c("LB", 5.0), c("RB", 6.0),
+    c("LS", 7.0), c("RS", 8.0), c("View", 9.0), c("Menu", 10.0), c("Up", 11.0), c("Down", 12.0),
+    c("Left", 13.0), c("Right", 14.0),
+];
 /// The title's quality levels (its enum table 0x146D70D18 also has
 /// Custom 4 and Special 5, which are not offered).
 const QUALITY: &[Choice] = &[c("low", 0.0), c("medium", 1.0), c("high", 2.0), c("ultra", 3.0)];
@@ -1007,6 +1148,265 @@ pub const SETTINGS: &[Setting] = &[
         when: When::Now,
         env: None,
     },
+    Setting {
+        key: "language",
+        page: Page::Picture,
+        label: "Language",
+        about: "Language of these menus and the overlay (F9, loading card): auto follows Windows; English or Spanish.",
+        target: Target::Switch(Switch::Language),
+        choices: &[c("en", 0.0), c("es", 1.0), c("zh-CN", 2.0)],
+        when: When::Now,
+        env: Some("BOGDY_LANGUAGE"),
+    },
+    Setting {
+        key: "ultrawide",
+        page: Page::Picture,
+        label: "Ultrawide",
+        about: "Picture, HUD and menus in the screen's shape (VI-Ultrawide by outcome). Auto: only on screens wider than 16:9. A resolution you pick yourself is used as it is. The launcher's On or Off wins over this.",
+        // apps/bogdy mods: patched into the title before it starts.
+        target: Target::Switch(Switch::Ultrawide),
+        choices: &[c("auto", 2.0), c("on", 1.0), c("off", 0.0)],
+        when: When::Start("the title is patched for its picture shape before it starts"),
+        env: Some("BOGDY_ULTRAWIDE"),
+    },
+    Setting {
+        key: "vsync",
+        page: Page::Picture,
+        label: "V-Sync",
+        about: "Presents at the display's refresh (no tearing, caps at the refresh rate). Off (default): presents at once, tearing allowed where the display can.",
+        target: Target::Switch(Switch::Vsync),
+        choices: &[c("off", 0.0), c("on", 1.0)],
+        when: When::Start("the swap chain's present interval is read once"),
+        env: Some("BOGDY_VSYNC"),
+    },
+    Setting {
+        key: "antilag2_max_fps",
+        page: Page::Picture,
+        label: "Anti-Lag 2 frame limit",
+        about: "AMD driver frame limit while Anti-Lag 2 is on (off: none). Has no effect with Anti-Lag 2 off.",
+        target: Target::Switch(Switch::AntiLag2MaxFps),
+        choices: &[c("off", 0.0), c("30", 30.0), c("40", 40.0), c("60", 60.0), c("90", 90.0), c("120", 120.0), c("144", 144.0)],
+        when: When::Now,
+        env: Some("VICTORY_ANTILAG2_MAX_FPS"),
+    },
+    Setting {
+        key: "antilag2",
+        page: Page::Picture,
+        label: "AMD Anti-Lag 2",
+        about: "The driver starts each frame's game tick as late as the card can take it, so input shows sooner. AMD cards. V1.4 measured a frame-rate cost.",
+        target: Target::Switch(Switch::AntiLag2),
+        choices: SWITCH,
+        when: When::Now,
+        env: Some("VICTORY_ANTILAG2"),
+    },
+    Setting {
+        key: "fsr_version",
+        page: Page::Picture,
+        label: "FSR version",
+        about: "The FSR upscaler the runtime makes: the newest it offers (default), 4 (RDNA 4) or 3.1 (any card).",
+        target: Target::Switch(Switch::FsrVersion),
+        choices: &[c("4", 4.0), c("3.1", 3.1)],
+        when: When::Start("FSR reads it when it makes its context"),
+        env: Some("BOGDY_FSR_VERSION"),
+    },
+    Setting {
+        key: "fsr_hudless",
+        page: Page::Picture,
+        label: "FSR FG without HUD",
+        about: "FSR frame generation is given the picture before the HUD, so the HUD does not ghost. AMD cards, test option.",
+        target: Target::Switch(Switch::FsrHudless),
+        choices: SWITCH,
+        when: When::Start("the frame generator is set up with it once"),
+        env: Some("BOGDY_FSR_HUDLESS"),
+    },
+    Setting {
+        key: "anisotropy",
+        page: Page::Picture,
+        label: "Anisotropic filtering",
+        about: "Least anisotropy of the title's anisotropic samplers: sharper ground and roads at an angle. Default: the title's own.",
+        target: Target::Switch(Switch::Anisotropy),
+        choices: &[c("2x", 2.0), c("4x", 4.0), c("8x", 8.0), c("16x", 16.0)],
+        when: When::Start("samplers are made with it once"),
+        env: Some("BOGDY_ANISOTROPY"),
+    },
+    Setting {
+        key: "dlss_preset",
+        page: Page::Picture,
+        label: "DLSS preset",
+        about: "DLSS's model preset: K (default), J, L or M. NVIDIA cards.",
+        target: Target::Switch(Switch::DlssPreset),
+        choices: &[c("J", 10.0), c("K", 11.0), c("L", 12.0), c("M", 13.0)],
+        when: When::Start("DLSS is made with it"),
+        env: Some("BOGDY_DLSS_PRESET"),
+    },
+    Setting {
+        key: "nvapi_cvv",
+        page: Page::Picture,
+        label: "NVIDIA CPU-visible VRAM",
+        about: "NVIDIA only: card memory the CPU writes through NVAPI (BAR1 above 256 MiB) where GPU upload heaps are missing. Off by default.",
+        target: Target::Switch(Switch::NvapiCvv),
+        choices: SWITCH,
+        when: When::Start("NVAPI's card memory is chosen once, at start"),
+        env: Some("BOGDY_CVV"),
+    },
+    Setting {
+        key: "weather_fix",
+        page: Page::Picture,
+        label: "Dynamic weather fix",
+        about: "Experimental. On: the weather changes over time and with the seasons again instead of staying stuck. Off (default): the game as it is.",
+        target: Target::Switch(Switch::WeatherFix),
+        choices: &[c("off", 0.0), c("on", 1.0)],
+        when: When::Start("the title's code is patched for it once, before it runs"),
+        env: Some("BOGDY_WEATHER_FIX"),
+    },
+    Setting {
+        key: "discord_presence",
+        page: Page::Picture,
+        label: "Discord Rich Presence",
+        about: "Shows on your Discord profile that you play THESEUS. Local only: it speaks to the Discord app on this PC through its pipe (needs PowerShell 7), no other network.",
+        // bogdy_hle::discord: the engine owns the presence while the title
+        // runs (the launcher sets none); VICTORY_DISCORD_PRESENCE=0 wins.
+        target: Target::Switch(Switch::DiscordPresence),
+        choices: SWITCH,
+        when: When::Now,
+        env: Some("VICTORY_DISCORD_PRESENCE"),
+    },
+    Setting {
+        key: "skip_intro",
+        page: Page::Picture,
+        label: "Skip intro videos",
+        about: "The opening videos at start end at once and the game goes straight on: the boot video, or the videos named in VICTORY_SKIP_INTRO_LIST. Videos in the game (TV, phone, cutscenes) always play.",
+        // bogdy_hle::modules::bink: read when each video opens, and the
+        // intro plays before the menu can open.
+        target: Target::Switch(Switch::SkipIntro),
+        choices: SWITCH,
+        when: When::Start("the intro videos play at start, before the menu can open"),
+        env: Some("VICTORY_SKIP_INTRO"),
+    },
+    Setting {
+        key: "fps_mode",
+        page: Page::Picture,
+        label: "FPS mode",
+        about: "On: 60% of people and cars, cheaper local shadows, reflections, mirrors, tiny objects culled. Max: about 40%. Off (default): the game as set.",
+        target: Target::Switch(Switch::FpsMode),
+        choices: &[c("off", 0.0), c("on", 1.0), c("max", 2.0)],
+        when: When::Start("FPS mode's options go in at the title's first apply"),
+        env: Some("BOGDY_FPS_MODE"),
+    },
+    Setting {
+        key: "exposure",
+        page: Page::Picture,
+        label: "Exposure (EV)",
+        about: "Brightness offset of the finished picture, -2.0 to +2.0 EV. Live. 0.0 (default) leaves the picture as the game makes it.",
+        target: Target::Switch(Switch::Exposure),
+        choices: &[
+            c("-2.0", -2.0),
+            c("-1.5", -1.5),
+            c("-1.0", -1.0),
+            c("-0.75", -0.75),
+            c("-0.5", -0.5),
+            c("-0.25", -0.25),
+            c("0.0", 0.0),
+            c("+0.25", 0.25),
+            c("+0.5", 0.5),
+            c("+0.75", 0.75),
+            c("+1.0", 1.0),
+            c("+1.5", 1.5),
+            c("+2.0", 2.0),
+        ],
+        when: When::Now,
+        env: Some("BOGDY_EXPOSURE"),
+    },
+    Setting {
+        key: "ds_triggers",
+        page: Page::Picture,
+        label: "DualSense triggers",
+        about: "Adaptive trigger effects on a DualSense: on (default), off, or auto (the title's).",
+        target: Target::Switch(Switch::DsTriggers),
+        choices: &[c("on", 1.0), c("off", 0.0), c("auto", 2.0)],
+        when: When::Start("the pad reads it when it starts"),
+        env: Some("BOGDY_DS_TRIGGERS"),
+    },
+    Setting {
+        key: "ds_haptics",
+        page: Page::Picture,
+        label: "DualSense haptics",
+        about: "Haptic feedback from the game's rumble on a DualSense: auto (default), on or off.",
+        target: Target::Switch(Switch::DsHaptics),
+        choices: &[c("auto", 2.0), c("on", 1.0), c("off", 0.0)],
+        when: When::Start("the pad reads it when it starts"),
+        env: Some("BOGDY_DS_HAPTICS"),
+    },
+    Setting {
+        key: "ds_lightbar",
+        page: Page::Picture,
+        label: "DualSense lightbar",
+        about: "Lightbar colour of a DualSense. Default: the game's own.",
+        target: Target::Switch(Switch::DsLightbar),
+        choices: &[c("blue", 0.0), c("red", 1.0), c("amber", 2.0), c("magenta", 3.0), c("white", 4.0), c("off", 5.0)],
+        when: When::Start("the pad reads it when it starts"),
+        env: Some("BOGDY_DS_LIGHTBAR"),
+    },
+    Setting {
+        key: "ds_strength_left",
+        page: Page::Picture,
+        label: "Left trigger strength",
+        about: "Strength of the left trigger's effects on a DualSense: strong (default), medium, weak or off.",
+        target: Target::Switch(Switch::DsStrengthLeft),
+        choices: &[c("strong", 0.0), c("medium", 1.0), c("weak", 2.0), c("off", 3.0)],
+        when: When::Now,
+        env: Some("BOGDY_DS_TRIGGER_STRENGTH_L"),
+    },
+    Setting {
+        key: "ds_strength_right",
+        page: Page::Picture,
+        label: "Right trigger strength",
+        about: "Strength of the right trigger's effects on a DualSense: medium (default), strong, weak or off.",
+        target: Target::Switch(Switch::DsStrengthRight),
+        choices: &[c("medium", 1.0), c("strong", 0.0), c("weak", 2.0), c("off", 3.0)],
+        when: When::Now,
+        env: Some("BOGDY_DS_TRIGGER_STRENGTH_R"),
+    },
+    Setting {
+        key: "ray_tracing",
+        // On the first page, as in V2.1's F1: the player sees it without
+        // tabbing over (test3: "no ray tracing in F10"). The detail rows
+        // stay on the ray-tracing page.
+        page: Page::Picture,
+        label: "Ray tracing preset",
+        about: "Off: the title's ray-traced shadows at their lowest. Lite: sun shadows medium, the rest low. Both refit moving objects every other frame. Full: the title's own (default).",
+        target: Target::RtPreset,
+        choices: &[c("off", 0.0), c("lite", 1.0), c("full", 2.0)],
+        when: When::Start("the title reads its ray-tracing options at its first apply"),
+        env: Some("BOGDY_RT_PRESET"),
+    },
+    Setting {
+        key: "picture_mode",
+        page: Page::Picture,
+        label: "Picture mode",
+        about: "Xbox Series S or Series X with its picture: sets console, resolution, upscaler and render size together. Series S + FSR is fastest; 1440p native is sharpest. Custom: each option as set.",
+        target: Target::PictureMode,
+        choices: &[
+            c("series-s-fsr", 0.0),
+            c("series-s", 1.0),
+            c("1080p-to-1440p", 2.0),
+            c("1080p-fsr", 3.0),
+            c("native-1440p", 4.0),
+            c("series-x", 5.0),
+        ],
+        when: When::Start("the console model is chosen when the game starts"),
+        env: Some("VICTORY_PICTURE_MODE"),
+    },
+    Setting {
+        key: "host_ray_tracing",
+        page: Page::Picture,
+        label: "Ray tracing (host)",
+        about: "Hardware (default): the host builds and traces the ray-tracing structures. Off: rays trace an empty scene (no ray-traced shadows, less GPU and CPU).",
+        target: Target::Switch(Switch::HostRt),
+        choices: &[c("hardware", 1.0), c("off", 0.0)],
+        when: When::Start("the host decides once, when ray tracing is first made"),
+        env: Some("BOGDY_RT"),
+    },
     untested("desired_fps", "Desired frame rate", "A frame rate the title keeps beside the cap; no reader of it was found.", 0x49c, Kind::U32, &[c("30", 30.0), c("40", 40.0), c("60", 60.0)], When::Now),
     untested("directional_shadow_quality", "Sun shadow quality", "Quality of the sun's shadows.", 0x4a0, Kind::I32, QUALITY, When::Reset),
     untested("global_illumination_quality", "Global illumination quality", "Quality of the global illumination.", 0x4a8, Kind::I32, QUALITY, When::Reset),
@@ -1088,7 +1488,224 @@ pub const SETTINGS: &[Setting] = &[
     untested("vrs_enabled", "Variable-rate shading", "Variable-rate shading.", 0x619, Kind::Bool, SWITCH, When::Now),
     untested("timecycle_quality", "Time-of-day quality", "Quality of the time-of-day effects.", 0x61c, Kind::I32, QUALITY, When::Now),
     untested("manual_mip_bias", "Texture level bias", "Texture level bias added by hand (below 0 sharper, above 0 blurrier).", 0x620, Kind::F32, &[c("-2", -2.0), c("-1", -1.0), c("-0.5", -0.5), c("0", 0.0), c("0.5", 0.5), c("1", 1.0)], When::Now),
+    Setting {
+        key: "vram_target",
+        page: Page::Picture,
+        label: "Card memory target",
+        about: "Share of the card's budget the layer aims to stay under (launcher's texture room).",
+        target: Target::Readout,
+        choices: &[],
+        when: When::Start("the launcher gives it at the launch"),
+        env: Some("BOGDY_VRAM_TARGET_PCT"),
+    },
+    Setting {
+        key: "kept_mips",
+        page: Page::Picture,
+        label: "Kept texture levels",
+        about: "MB of fine texture levels kept on the card (launcher's VRAM saving).",
+        target: Target::Readout,
+        choices: &[],
+        when: When::Start("the launcher gives it at the launch"),
+        env: Some("BOGDY_KEPT_MIPS_MB"),
+    },
+    Setting {
+        key: "inflate_cache",
+        page: Page::Picture,
+        label: "Inflate cache",
+        about: "MB of decompressed data kept in RAM (launcher).",
+        target: Target::Readout,
+        choices: &[],
+        when: When::Start("the launcher gives it at the launch"),
+        env: Some("BOGDY_INFLATE_CACHE_MB"),
+    },
+    Setting {
+        key: "pad_a",
+        page: Page::Picture,
+        label: "Gamepad A",
+        about: "What this gamepad button gives the game. Default: itself. Live.",
+        target: Target::Switch(Switch::PadButton(0)),
+        choices: PAD_CHOICES,
+        when: When::Now,
+        env: Some(PAD_SWITCHES[0]),
+    },
+    Setting {
+        key: "pad_b",
+        page: Page::Picture,
+        label: "Gamepad B",
+        about: "What this gamepad button gives the game. Default: itself. Live.",
+        target: Target::Switch(Switch::PadButton(1)),
+        choices: PAD_CHOICES,
+        when: When::Now,
+        env: Some(PAD_SWITCHES[1]),
+    },
+    Setting {
+        key: "pad_x",
+        page: Page::Picture,
+        label: "Gamepad X",
+        about: "What this gamepad button gives the game. Default: itself. Live.",
+        target: Target::Switch(Switch::PadButton(2)),
+        choices: PAD_CHOICES,
+        when: When::Now,
+        env: Some(PAD_SWITCHES[2]),
+    },
+    Setting {
+        key: "pad_y",
+        page: Page::Picture,
+        label: "Gamepad Y",
+        about: "What this gamepad button gives the game. Default: itself. Live.",
+        target: Target::Switch(Switch::PadButton(3)),
+        choices: PAD_CHOICES,
+        when: When::Now,
+        env: Some(PAD_SWITCHES[3]),
+    },
+    Setting {
+        key: "pad_lb",
+        page: Page::Picture,
+        label: "Gamepad LB",
+        about: "What this gamepad button gives the game. Default: itself. Live.",
+        target: Target::Switch(Switch::PadButton(4)),
+        choices: PAD_CHOICES,
+        when: When::Now,
+        env: Some(PAD_SWITCHES[4]),
+    },
+    Setting {
+        key: "pad_rb",
+        page: Page::Picture,
+        label: "Gamepad RB",
+        about: "What this gamepad button gives the game. Default: itself. Live.",
+        target: Target::Switch(Switch::PadButton(5)),
+        choices: PAD_CHOICES,
+        when: When::Now,
+        env: Some(PAD_SWITCHES[5]),
+    },
+    Setting {
+        key: "pad_ls",
+        page: Page::Picture,
+        label: "Gamepad left stick click",
+        about: "What this gamepad button gives the game. Default: itself. Live.",
+        target: Target::Switch(Switch::PadButton(6)),
+        choices: PAD_CHOICES,
+        when: When::Now,
+        env: Some(PAD_SWITCHES[6]),
+    },
+    Setting {
+        key: "pad_rs",
+        page: Page::Picture,
+        label: "Gamepad right stick click",
+        about: "What this gamepad button gives the game. Default: itself. Live.",
+        target: Target::Switch(Switch::PadButton(7)),
+        choices: PAD_CHOICES,
+        when: When::Now,
+        env: Some(PAD_SWITCHES[7]),
+    },
+    Setting {
+        key: "pad_view",
+        page: Page::Picture,
+        label: "Gamepad View",
+        about: "What this gamepad button gives the game. Default: itself. Live.",
+        target: Target::Switch(Switch::PadButton(8)),
+        choices: PAD_CHOICES,
+        when: When::Now,
+        env: Some(PAD_SWITCHES[8]),
+    },
+    Setting {
+        key: "pad_menu",
+        page: Page::Picture,
+        label: "Gamepad Menu",
+        about: "What this gamepad button gives the game. Default: itself. Live.",
+        target: Target::Switch(Switch::PadButton(9)),
+        choices: PAD_CHOICES,
+        when: When::Now,
+        env: Some(PAD_SWITCHES[9]),
+    },
+    Setting {
+        key: "pad_up",
+        page: Page::Picture,
+        label: "Gamepad d-pad up",
+        about: "What this gamepad button gives the game. Default: itself. Live.",
+        target: Target::Switch(Switch::PadButton(10)),
+        choices: PAD_CHOICES,
+        when: When::Now,
+        env: Some(PAD_SWITCHES[10]),
+    },
+    Setting {
+        key: "pad_down",
+        page: Page::Picture,
+        label: "Gamepad d-pad down",
+        about: "What this gamepad button gives the game. Default: itself. Live.",
+        target: Target::Switch(Switch::PadButton(11)),
+        choices: PAD_CHOICES,
+        when: When::Now,
+        env: Some(PAD_SWITCHES[11]),
+    },
+    Setting {
+        key: "pad_left",
+        page: Page::Picture,
+        label: "Gamepad d-pad left",
+        about: "What this gamepad button gives the game. Default: itself. Live.",
+        target: Target::Switch(Switch::PadButton(12)),
+        choices: PAD_CHOICES,
+        when: When::Now,
+        env: Some(PAD_SWITCHES[12]),
+    },
+    Setting {
+        key: "pad_right",
+        page: Page::Picture,
+        label: "Gamepad d-pad right",
+        about: "What this gamepad button gives the game. Default: itself. Live.",
+        target: Target::Switch(Switch::PadButton(13)),
+        choices: PAD_CHOICES,
+        when: When::Now,
+        env: Some(PAD_SWITCHES[13]),
+    },
 ];
+
+/// Theseus: one of VIctory Bogdy's picture modes: the console the launcher starts
+/// the title as, and the options a pick of it sets (file key and value).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PictureMode {
+    pub key: &'static str,
+    pub console: &'static str,
+    pub sets: &'static [(&'static str, &'static str)],
+}
+
+/// The modes, in the order of the `picture_mode` choices.
+pub const PICTURE_MODES: &[PictureMode] = &[
+    PictureMode { key: "series-s-fsr", console: "series-s", sets: &[("resolution", "default"), ("upscaler", "fsr"), ("upscaler_mode", "quality"), ("scaling_mode", "default")] },
+    PictureMode { key: "series-s", console: "series-s", sets: &[("resolution", "default"), ("upscaler", "off"), ("scaling_mode", "default"), ("frame_generation", "off")] },
+    PictureMode { key: "1080p-to-1440p", console: "series-x", sets: &[("resolution", "2560x1440"), ("upscaler", "off"), ("scaling_mode", "3/4"), ("frame_generation", "off")] },
+    PictureMode { key: "1080p-fsr", console: "series-x", sets: &[("resolution", "2560x1440"), ("upscaler", "fsr"), ("upscaler_mode", "ultra quality"), ("scaling_mode", "default")] },
+    PictureMode { key: "native-1440p", console: "series-x", sets: &[("resolution", "2560x1440"), ("upscaler", "off"), ("scaling_mode", "1/1"), ("frame_generation", "off")] },
+    PictureMode { key: "series-x", console: "series-x", sets: &[("resolution", "default"), ("upscaler", "off"), ("scaling_mode", "default"), ("frame_generation", "off")] },
+];
+
+/// The mode whose key is `key` (any case).
+pub fn picture_mode(key: &str) -> Option<&'static PictureMode> {
+    PICTURE_MODES.iter().find(|m| m.key.eq_ignore_ascii_case(key.trim()))
+}
+
+/// Theseus: one strength of FPS mode: the part of the people and cars kept,
+/// and the title's options put in while the file leaves them at default.
+pub struct FpsPreset {
+    pub people: f32,
+    pub cars: f32,
+    pub sets: &'static [(&'static str, f64)],
+}
+
+/// `fps_mode` on, then max.
+pub const FPS_MODES: &[FpsPreset] = &[
+    FpsPreset { people: 0.6, cars: 0.6, sets: &[("local_shadow_quality", 0.0), ("reflection_quality", 0.0), ("mirror_quality", 0.0), ("small_cull_threshold", 1.0)] },
+    FpsPreset { people: 0.35, cars: 0.4, sets: &[("local_shadow_quality", 0.0), ("reflection_quality", 0.0), ("mirror_quality", 0.0), ("small_cull_threshold", 1.0)] },
+];
+
+/// The strength a `BOGDY_FPS_MODE` text names (`on`/`1`, `max`/`2`); none for off.
+pub fn fps_preset(text: Option<&str>) -> Option<&'static FpsPreset> {
+    match text?.trim().to_ascii_lowercase().as_str() {
+        "1" | "on" => FPS_MODES.first(),
+        "2" | "max" => FPS_MODES.get(1),
+        _ => None,
+    }
+}
 
 #[cfg(test)]
 mod tests {

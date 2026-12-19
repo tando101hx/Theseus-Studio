@@ -125,6 +125,7 @@ pub mod root;
 pub mod rootsize;
 mod renderopt;
 mod rt;
+pub use rt::{refit_every as rt_refit_every, refits_skipped_take as rt_refits_skipped_take, set_lite as rt_set_lite};
 mod sampler;
 pub mod shader_cache;
 pub mod shader_replace;
@@ -146,6 +147,7 @@ mod texlevels;
 mod texture;
 mod titleviews;
 mod planes;
+pub use planes::exposure_status;
 mod stall;
 #[cfg(feature = "diagnostics")]
 pub use stall::ticks;

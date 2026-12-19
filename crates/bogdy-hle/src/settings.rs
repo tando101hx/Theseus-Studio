@@ -37,7 +37,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
 use bogdy_game::hooks::SettingsManager;
-use bogdy_game::settings::{BLOCK_SIZE, Kind, SETTINGS, ScreenEffect, Setting, Target, When, size, size_of};
+use bogdy_game::settings::{BLOCK_SIZE, Kind, SETTINGS, ScreenEffect, Setting, Switch, Target, When, size, size_of};
 
 #[cfg(test)]
 pub(crate) use menu::first_binding_row;
@@ -332,6 +332,12 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         | Target::StickSensitivity(_)
         | Target::StickCurve(_)
         | Target::PerfAlerts => None,
+        // Theseus: environment text for a switch option is matched by its
+        // choice text (or its number); a readout is never parsed from an env.
+        Target::Switch(_) => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value)
+            .or_else(|| text.trim().parse::<f64>().ok()),
+        Target::Readout => None,
+        Target::RtPreset | Target::PictureMode => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
         Target::DrawScale => parse_scale_env(&text, 0.20, 1.50),
         Target::CrowdDensity | Target::TrafficDensity => parse_scale_env(&text, 0.0, 1.50),
         Target::PanelScale => match s.key {
@@ -419,6 +425,37 @@ fn ours(def: &Setting, value: Option<f64>) {
             use bogdy_gpu::overlay::advisor;
             advisor::set_mode(advisor::Mode::from_setting(value));
         }
+        // Theseus: the switch's value for its reader (an environment variable
+        // still wins there, `bogdy_core::switches::var`).
+        Target::Switch(switch) => {
+            let text = value.and_then(|v| choice_text(def, v)).or(switch.default_value());
+            bogdy_core::switches::set(switch.var(), text);
+            match switch {
+                Switch::Language if !cfg!(test) => {
+                    let env = std::env::var(switch.var()).ok();
+                    bogdy_core::i18n::set_language(env.as_deref().or(text));
+                }
+                Switch::AntiLag2 | Switch::AntiLag2MaxFps => bogdy_gpu::antilag::changed(),
+                Switch::FpsMode => {
+                    let mode = bogdy_core::switches::var(switch.var());
+                    let preset = bogdy_game::settings::fps_preset(mode.as_deref());
+                    crate::population::set_fps_mode(preset.map(|p| (p.people, p.cars)));
+                }
+                Switch::DiscordPresence => {
+                    crate::discord::set(crate::discord::enabled(bogdy_core::switches::var(switch.var()).as_deref()));
+                }
+                // Exposure is read per-frame by the planes pass (`bogdy_gpu::planes`)
+                // through the switch, nothing to push.
+                Switch::Exposure | Switch::HostRt | Switch::Ultrawide | Switch::WeatherFix | Switch::SkipIntro
+                | Switch::FsrVersion | Switch::FsrHudless | Switch::Anisotropy | Switch::DlssPreset
+                | Switch::DsTriggers | Switch::DsHaptics | Switch::DsLightbar | Switch::DsStrengthLeft
+                | Switch::DsStrengthRight | Switch::NvapiCvv | Switch::Vsync | Switch::PadButton(_) => {}
+                Switch::Language => {}
+            }
+        }
+        Target::RtPreset => bogdy_gpu::rt_set_lite(value.is_some_and(|v| v < 1.5)),
+        Target::PictureMode => {}
+        Target::Readout => {}
         Target::Field { .. } | Target::OutputSize { .. } | Target::DrawScale => {}
     }
 }
@@ -462,14 +499,25 @@ fn ours_status(def: &Setting) -> String {
                 "Stick response inactive on this build. Your choices are saved.".into()
             }
         }
+        Target::Switch(bogdy_game::settings::Switch::AntiLag2) => bogdy_gpu::antilag::status(),
+        Target::Switch(bogdy_game::settings::Switch::NvapiCvv) => bogdy_gpu::nvapi::status(),
+        Target::Switch(bogdy_game::settings::Switch::DiscordPresence) => crate::discord::status(),
+        Target::Readout => def.env.and_then(|v| std::env::var(v).ok()).unwrap_or_default(),
         Target::FirstPerson
         | Target::FirstPersonFov
         | Target::ScreenEffect(_)
         | Target::DrawScale
         | Target::PanelScale
+        | Target::Switch(_)
+        | Target::RtPreset
+        | Target::PictureMode
         | Target::Field { .. }
         | Target::OutputSize { .. } => String::new(),
     }
+}
+
+fn choice_text(def: &Setting, value: f64) -> Option<&'static str> {
+    def.choices.iter().find(|c| (c.value - value).abs() < 1e-4).map(|c| c.text)
 }
 
 fn read_settings(path: &Path) -> std::io::Result<Option<String>> {
@@ -898,7 +946,11 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::RainFix
             | Target::StickSensitivity(_)
             | Target::StickCurve(_)
-            | Target::PerfAlerts => None,
+            | Target::PerfAlerts
+            | Target::Switch(_)
+            | Target::RtPreset
+            | Target::PictureMode
+            | Target::Readout => None,
         }
     }
 }
@@ -944,7 +996,11 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::RainFix
             | Target::StickSensitivity(_)
             | Target::StickCurve(_)
-            | Target::PerfAlerts => {}
+            | Target::PerfAlerts
+            | Target::Switch(_)
+            | Target::RtPreset
+            | Target::PictureMode
+            | Target::Readout => {}
         }
     }
 }
@@ -988,6 +1044,50 @@ unsafe fn apply_draw_scale(block: *mut u8, opts: &[Opt], scale: Option<f64>) {
         let val = scaled_default(o.def.key, base, scale);
         // SAFETY: `o.def.target` is a valid `Target::Field` within `BLOCK_SIZE` bytes of `block`.
         unsafe { put(block, o.def.target, val) };
+    }
+}
+
+/// Theseus 2.0: the title's ray-tracing fields a preset below full sets where they are
+/// at default: the key, the value for off, the value for lite.
+const RT_PRESET_FIELDS: [(&str, f64, f64); 5] = [
+    ("rt_directional_shadows", 0.0, 1.0),
+    ("rt_local_shadows", 0.0, 0.0),
+    ("rt_lod_light_shadows", 0.0, 0.0),
+    ("rt_dynamic_shadows", 0.0, 1.0),
+    ("bvh_quality", 0.0, 1.0),
+];
+
+/// The ray-tracing preset's values into `block` (off or lite; nothing at full).
+///
+/// # Safety
+/// `block` must be a writable settings block of [`BLOCK_SIZE`] bytes.
+unsafe fn apply_rt_preset(block: *mut u8, opts: &[Opt]) -> Option<f64> {
+    let preset = opts.iter().find(|o| o.def.target == Target::RtPreset).and_then(Opt::written)?;
+    if preset >= 1.5 {
+        return None;
+    }
+    for (key, off, lite) in RT_PRESET_FIELDS {
+        if let Some(o) = opts.iter().find(|o| o.def.key == key && o.written().is_none()) {
+            // SAFETY: a field of the table, within the caller's block.
+            unsafe { put(block, o.def.target, if preset < 0.5 { off } else { lite }) };
+        }
+    }
+    Some(preset)
+}
+
+/// FPS mode's options (`bogdy_game::settings::FPS_MODES`) into `block`, each
+/// where the file leaves it at default.
+///
+/// # Safety
+/// `block` must be a writable settings block of [`BLOCK_SIZE`] bytes.
+unsafe fn apply_fps_mode(block: *mut u8, opts: &[Opt]) {
+    let mode = bogdy_core::switches::var("BOGDY_FPS_MODE");
+    let Some(preset) = bogdy_game::settings::fps_preset(mode.as_deref()) else { return };
+    for &(key, value) in preset.sets {
+        if let Some(o) = opts.iter().find(|o| o.def.key == key && o.written().is_none()) {
+            // SAFETY: a field of the table, within the caller's block.
+            unsafe { put(block, o.def.target, value) };
+        }
     }
 }
 
@@ -1070,6 +1170,18 @@ pub unsafe fn applying(block: *mut u8) {
     if let Some(o) = s.opts.iter().find(|o| o.def.key == "frame_rate") {
         note_frame_cap(o.written().or(o.title));
     }
+    // Theseus 2.0: the ray-tracing preset (off / lite) into the title's fields where
+    // the file left them at default, and FPS mode's options likewise.
+    // SAFETY: the caller's block, writable, BLOCK_SIZE bytes.
+    let rt_lite = unsafe { apply_rt_preset(block, &s.opts) };
+    if let Some(p) = rt_lite {
+        bogdy_gpu::rt_set_lite(p < 1.5);
+        if first && p < 1.5 {
+            ours.push(format!("ray_tracing {}", if p < 0.5 { "off" } else { "lite" }));
+        }
+    }
+    // SAFETY: as above.
+    unsafe { apply_fps_mode(block, &s.opts) };
     if let Some(scale) = draw_scale {
         // SAFETY: `block` is writable (`BLOCK_SIZE` bytes) per caller contract.
         unsafe { apply_draw_scale(block, &s.opts, Some(scale)) };

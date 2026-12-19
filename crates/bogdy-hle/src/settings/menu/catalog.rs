@@ -1,7 +1,7 @@
 //! The rows in F10. The game definitions own the values and how they apply.
 use std::borrow::Cow;
 
-use bogdy_game::settings::Setting;
+use bogdy_game::settings::{Setting, Target};
 use crate::settings::definitions;
 
 use crate::modules::gameinput::mnk;
@@ -15,10 +15,11 @@ pub(super) enum Tab {
     Controls,
     KeyBindings,
     Advanced,
+    Theseus,
 }
 
 impl Tab {
-    pub(super) const ALL: [Tab; 5] = [Self::Graphics, Self::Display, Self::Controls, Self::KeyBindings, Self::Advanced];
+    pub(super) const ALL: [Tab; 6] = [Self::Graphics, Self::Display, Self::Controls, Self::KeyBindings, Self::Advanced, Self::Theseus];
 
     pub(super) fn name(self) -> &'static str {
         match self {
@@ -27,6 +28,7 @@ impl Tab {
             Self::Controls => "Controls",
             Self::KeyBindings => "Key bindings",
             Self::Advanced => "Advanced",
+            Self::Theseus => "Theseus",
         }
     }
 }
@@ -55,8 +57,48 @@ pub(super) fn groups(tab: Tab) -> &'static [Group] {
         Tab::Controls => CONTROLS,
         Tab::KeyBindings => BINDINGS,
         Tab::Advanced => &[RENDERING, OVERRIDES, SHADOWS, LIGHTING, WATER, TEXTURES, WORLD],
+        Tab::Theseus => &[THESEUS],
     }
 }
+
+
+/// Theseus 2.0: options restored from 1.x on the 0.8.0 base (switches, exposure,
+/// ray-tracing preset, picture mode, DualSense, gamepad remap, launcher readouts).
+const THESEUS: Group = Group {
+    title: "Theseus 2.0",
+    note: Some("Restored from Theseus 1.x: frame generation and upscaler switches, exposure, ray tracing preset, DualSense, gamepad remap."),
+    major: true,
+    items: &[
+        Item::Option("language"),
+        Item::Option("picture_mode"),
+        Item::Option("ray_tracing"),
+        Item::Option("host_ray_tracing"),
+        Item::Option("exposure"),
+        Item::Option("vsync"),
+        Item::Option("antilag2"),
+        Item::Option("antilag2_max_fps"),
+        Item::Option("fsr_version"),
+        Item::Option("fsr_hudless"),
+        Item::Option("dlss_preset"),
+        Item::Option("anisotropy"),
+        Item::Option("nvapi_cvv"),
+        Item::Option("fps_mode"),
+        Item::Option("weather_fix"),
+        Item::Option("skip_intro"),
+        Item::Option("discord_presence"),
+        Item::Option("ultrawide"),
+        Item::Option("ds_triggers"),
+        Item::Option("ds_haptics"),
+        Item::Option("ds_lightbar"),
+        Item::Option("ds_strength_left"),
+        Item::Option("ds_strength_right"),
+        Item::Option("pad_a"), Item::Option("pad_b"), Item::Option("pad_x"), Item::Option("pad_y"),
+        Item::Option("pad_lb"), Item::Option("pad_rb"), Item::Option("pad_ls"), Item::Option("pad_rs"),
+        Item::Option("pad_view"), Item::Option("pad_menu"), Item::Option("pad_up"), Item::Option("pad_down"),
+        Item::Option("pad_left"), Item::Option("pad_right"),
+        Item::Option("vram_target"), Item::Option("kept_mips"), Item::Option("inflate_cache"),
+    ],
+};
 
 const OVERRIDES: Group = Group {
     title: "Engine overrides",
@@ -487,6 +529,32 @@ pub(super) fn choice(key: &str, text: &'static str) -> Cow<'static, str> {
         (_, "auto") => "Auto",
         (_, "always") => "Always",
         (_, "low") => "Low",
+        (_, "lite") => "Lite",
+        (_, "hardware") => "Hardware",
+        ("ds_strength_left" | "ds_strength_right", "strong") => "Strong",
+        ("ds_strength_left" | "ds_strength_right", "medium") => "Medium",
+        ("ds_strength_left" | "ds_strength_right", "weak") => "Weak",
+        ("ds_lightbar", "blue") => "Blue",
+        ("ds_lightbar", "red") => "Red",
+        ("ds_lightbar", "amber") => "Amber",
+        ("ds_lightbar", "magenta") => "Magenta",
+        ("ds_lightbar", "white") => "White",
+        ("ds_lightbar", "game") => "Game",
+        ("anisotropy", "2x") => "2x",
+        ("anisotropy", "4x") => "4x",
+        ("anisotropy", "8x") => "8x",
+        ("anisotropy", "16x") => "16x",
+        ("anisotropy", "game") => "Game",
+        ("fsr_version", "3.1") => "3.1",
+        ("antilag2_max_fps", _) => return text.to_owned().into(),
+        ("picture_mode", "series-s-fsr") => "Series S + FSR",
+        ("picture_mode", "series-s") => "Series S",
+        ("picture_mode", "1080p-fsr") => "1080p FSR, 1440p out",
+        ("picture_mode", "1080p-to-1440p") => "1080p -> 1440p",
+        ("picture_mode", "native-1440p") => "Native 1440p",
+        ("picture_mode", "series-x") => "Series X",
+        ("fps_mode", "max") => "Max (~40%)",
+        ("exposure", _) => return format!("{text} EV").into(),
         (_, "medium") => "Medium",
         (_, "high") => "High",
         (_, "ultra") => "Ultra",
@@ -496,7 +564,7 @@ pub(super) fn choice(key: &str, text: &'static str) -> Cow<'static, str> {
 
 pub(super) fn kind(def: &Setting) -> Kind {
     match def.choices {
-        _ if def.key == "resolution" => Kind::Fixed,
+        _ if def.key == "resolution" || matches!(def.target, Target::Readout) => Kind::Fixed,
         [a, b] if (a.text, b.text) == ("off", "on") => Kind::Switch,
         _ => entry(def.key).map_or(Kind::Stepper, |e| e.kind),
     }
@@ -561,6 +629,9 @@ mod tests {
     #[test]
     fn controls_match_the_actual_ranges() {
         for def in definitions() {
+            if matches!(def.target, Target::Readout) {
+                continue;
+            }
             if let [off, on] = def.choices && (off.text, on.text) == ("off", "on") {
                 assert_eq!(kind(def), Kind::Switch, "{}", def.key);
             } else if def.choices.iter().all(|c| c.text.ends_with('%')) {
