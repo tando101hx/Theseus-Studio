@@ -1,5 +1,21 @@
 # Changelog
 
+## [2.0] - 2026-12-19
+
+Wholesale merge of VODKA 0.8.0 (all crates renamed bogdy) on top of Theseus 1.8. Not a cherry-pick: the full 0.8.0 source tree (`crates/`, `apps/bogdy`, `crats/bogdy-overlay`, upstream 0.8.0 `shaders/replace`, `launcher/src/vram-model.json`, `locales/`).
+
+### Added / Changed (0.8.0)
+- CPU/VRAM pass: per-block descriptor RwLocks, batched promoted descriptor reads, StagedMemo/TransientTableCache/FlatBundleCache, per-slice mip masks, `texture_layout` 1024-shard cache, warm-start pipeline workers, directslab 4 MiB upload slabs, 120 FPS cap, adapter-aware VRAM model.
+- AMD: AMD plain-branch rewrite for all AMD shaders, committed-triangle ray-query guard in translator and 13 replacement shaders (38 sites), 4 MiB RT slabs, RDNA 2/4 fixes.
+- Ray tracing: `PINGPONG_EXCHANGE` now off by default (reflection ghosting fix), cube-array street lamps, waterfall/underwater fixes, hair shadow Wave32 locality, sun-shadow tile packing, local RT shadow sample allocation + shadow mask 32-lane handling (RX 9000 blocky shadows).
+- Frame generation: openNR on RTX 40 with native 2x FG, RTX 50 native FG, INT8 path; NIS sharpening mode (`sharpen.rs` + `nis/`).
+- Streamline/Reflex: `SL_REFLEX_SLEEP`, `FLIP_REBASE`, `FRAME_CATCH_UP`, `PRESENT_MAX_INFLIGHT`; submit-ahead order mutex (`queue.rs` `order`, `ThinBatch`, `on_worker`).
+- 9000 local shadow blocky (rt_local_shadows) fixed by 0.8.0 shader+translator set; crash at relay/value-wait (`0xc0000005` at +0x23cf683) addressed by queue ordering + DRED collection in 0.8.0.
+- Theseus glue kept: `Prepare` subcommand (launcher contract), NightFix per-profile settings (`VICTORY_NIGHTFIX_PROFILE`), `.bogdy-root` marker, vram-model under `launcher/src/`.
+
+### Not carried over yet (Theseus-only, to restore)
+- `crates/bogdy-core/src/i18n.rs` (zh-CN UI), `bogdy-hle` extras (discord, menu_hold, speeddrop, held.rs Ultra holds, zh/menu/fov), `bogdy-gpu` extras (antilag, nvapi, tdr, cores, vendor/adapter, memory_saver, residency_priority, prof, branding, fsrfg_proxy, hudless), `apps/bogdy/src/menu_exports.rs`, `shader/emit/bary_gs.rs`.
+
 ## [1.8] - 2026-12-19
 
 Ported from vodka-rdna 1.4.2 (#349, #348) — "ABD" batch. C (LOOP_TAILS) not included.

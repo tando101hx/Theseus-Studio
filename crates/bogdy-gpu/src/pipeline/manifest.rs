@@ -1034,11 +1034,11 @@ mod tests {
             "BOGDY_PIPELINE_WAIT_MS", "BOGDY_PIPELINE_HOLD_PRIORITY", "BOGDY_WORKER_STACK_MB", "BOGDY_LOG",
             "BOGDY_LOG_FILE", "BOGDY_CARD_TIMES", "BOGDY_WARM_MANIFEST", "BOGDY_HIDE_PIPELINE_BANNER",
             "BOGDY_GAME_LANGUAGE", "BOGDY_WEATHER_FIX", "BOGDY_RAIN_FIX", "BOGDY_VSYNC", "BOGDY_NO_TEARING", "bogdy_log", "PATH", "BOGDYX",
-            "BOGDY_SHADER_REPLACE", "VKD3D_CONFIG", "BOGDY_PRELOADX", "Larp_Pipeline_Blobs",
+            "BOGDY_SHADER_REPLACE", "VKD3D_CONFIG", "BOGDY_PRELOADX", "BOGDY_Pipeline_Blobs",
         ];
         let env = blob_env(vars.iter().rev().map(|k| (OsString::from(k), OsString::from("v"))));
         let names: Vec<&[u8]> = env.iter().map(|(k, _)| k.as_slice()).collect();
-        assert_eq!(names, [&b"BOGDY_PRELOADX"[..], b"BOGDY_SHADER_REPLACE", b"Larp_Pipeline_Blobs", b"VKD3D_CONFIG"]);
+        assert_eq!(names, [&b"BOGDY_PRELOADX"[..], b"BOGDY_Pipeline_Blobs", b"BOGDY_SHADER_REPLACE", b"VKD3D_CONFIG"]);
     }
 
     #[test]
@@ -1139,7 +1139,7 @@ mod tests {
             "BOGDY_INSTANCE_LIST_GUARD", "BOGDY_RECORD_POOL", "BOGDY_NR_DIRECT_LEGACY",
             "BOGDY_LIGHTING_SPLIT", "BOGDY_P11_SPLIT", "BOGDY_FRAME_CATCH_UP",
         ] {
-            for spelling in [key.to_owned(), key.replace("BOGDY_", "Larp_")] {
+            for spelling in [key.to_owned(), key.replace("BOGDY_", "BOGDY_")] {
                 assert!(!affects_blobs(OsStr::new(&spelling)));
                 assert!(affects_blobs(OsStr::new(&format!("{spelling}_EXTRA"))));
                 for value in ["0", "1"] {

@@ -1764,7 +1764,7 @@ mod tests {
         let dir = TempDir::new("legacy");
         let file = fake_file("v1.rpf");
         let key = fake_key(&file, 0x1000, 4);
-        let mut header = b"bogdy dstorage\0\0\0".to_vec();
+        let mut header = b"bogdy dstorage\0\0".to_vec();
         header.extend_from_slice(decoder.as_bytes());
         let mut data = header.clone();
         data.extend_from_slice(b"LDSR");
@@ -1861,7 +1861,7 @@ mod tests {
     // Encode the original single-record v1 layout independently of append_batch,
     // append_entry (which calls it), Loc and the writer's size constants.
     fn legacy_files(batch: &[Entry]) -> (Vec<u8>, Vec<u8>) {
-        let mut data = b"bogdy dstorage\0\0\0".to_vec();
+        let mut data = b"bogdy dstorage\0\0".to_vec();
         data.extend_from_slice(&identity());
         let mut index = data.clone();
         for entry in batch {
