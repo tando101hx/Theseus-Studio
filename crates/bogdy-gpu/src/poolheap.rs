@@ -689,9 +689,7 @@ fn try_layout(
     // Tiles (module comment, "Tiled"): one heap of any resource, every tile
     // of a reserved texture mapped (3D textures need the third tier).
     let tier = options.TiledResourcesTier.0;
-    // (Measured on Windows NVIDIA only: AMD and Wine keep the placed layout
-    // until they are tried, CONTRIBUTING.md Rule 2.)
-    let tiled = alias_tiled() && one_heap && tier >= D3D12_TILED_RESOURCES_TIER_2.0 && !host.is_amd() && !crate::host::on_wine();
+    let tiled = alias_tiled(alias_tiled_allowed(host.is_amd(), crate::host::on_wine()), one_heap, tier);
     let mut ones: Vec<One> = Vec::new();
     let mut by_page: HashMap<[usize; 2], Vec<usize>> = HashMap::new();
     // Each member's pages, in address order, each once.
@@ -1195,19 +1193,23 @@ pub(crate) fn report() {
     );
 }
 
-/// Whether the alias pool uses 64 KiB reserved/tiled resources (`#5693`) on
-/// supported GPUs (`BOGDY_ALIAS_TILED`: default on; `0` falls back to placed).
-fn alias_tiled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        let on = std::env::var_os("BOGDY_ALIAS_TILED")
-            .is_none_or(|v| v.to_str().map(str::trim) != Some("0"));
-        if !on {
-            tracing::info!("alias pool: tiled layout disabled (BOGDY_ALIAS_TILED=0); using placed heaps");
-        }
-        on
-    })
+/// Even an explicit opt-in needs a mixed heap and Tier 2 tiled resources.
+fn alias_tiled(allowed: bool, one_heap: bool, tier: i32) -> bool {
+    allowed && one_heap && tier >= D3D12_TILED_RESOURCES_TIER_2.0
 }
+
+/// Whether tiled aliasing is allowed: unset follows the card (never AMD or Wine); BOGDY_ALIAS_TILED decides (non-zero opts AMD in).
+fn alias_tiled_allowed(amd: bool, wine: bool) -> bool {
+    static ENV: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    let env = *ENV.get_or_init(|| {
+        std::env::var_os("BOGDY_ALIAS_TILED").map(|v| {
+            let s = v.to_string_lossy();
+            !matches!(s.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no")
+        })
+    });
+    env.unwrap_or(!amd && !wine)
+}
+
 
 /// Whether the alias pool's heaps are kept at `D3D12_RESIDENCY_PRIORITY_HIGH`
 /// (`BOGDY_RESIDENCY_ALIAS_POOL`: unset or anything but `0` is on), on every card.
@@ -1333,6 +1335,16 @@ mod alias_policy_tests {
         }
         let shares = policy.sharing(&[26, 10, 28, 28], &mut pages, &by_page, tiled);
         (pages, shares)
+    }
+
+    #[test]
+    fn tiled_opt_in_never_bypasses_hardware_requirements() {
+        let tier = D3D12_TILED_RESOURCES_TIER_2.0;
+        assert!(!alias_tiled(false, true, tier));
+        assert!(!alias_tiled(true, false, tier));
+        assert!(!alias_tiled(true, true, tier - 1));
+        assert!(alias_tiled(true, true, tier));
+        assert!(alias_tiled(true, true, D3D12_TILED_RESOURCES_TIER_3.0));
     }
 
     #[test]
