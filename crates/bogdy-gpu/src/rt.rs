@@ -1808,7 +1808,12 @@ fn rt_held() -> bool {
     let old = START.load(Ordering::Acquire);
     if last != u64::MAX && now <= last { return now < old.saturating_add(frames); }
     let (mut start, mut held) = rt_hold_window(now, last, old, frames);
-    if REARM.swap(false, Ordering::AcqRel) && frames > 0 && (last == u64::MAX || now > last.saturating_add(5)) {
+    // A top-level rebuild while tracing runs on (a cutscene camera cut, world streaming)
+    // is not a load: re-arming the hold there drops RT for `frames` frames and shows as
+    // brief light dots on camera cuts. Only re-arm when the build came after a real
+    // trace gap (a loading screen).
+    let after_load = last == u64::MAX || now > last.saturating_add(RT_HOLD_GAP);
+    if REARM.swap(false, Ordering::AcqRel) && frames > 0 && after_load {
         start = now;
         held = true;
         tracing::info!(now, "RT transition: top-level structure rebuilt; hold re-armed");
