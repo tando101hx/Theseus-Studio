@@ -3,3 +3,6 @@
 /.pnpm-store/
 /src-tauri/target/
 /src-tauri/gen/
+
+# WebView2 loader needed beside the GNU-linked launcher exe
+!/src-tauri/WebView2Loader.dll
