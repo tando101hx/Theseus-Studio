@@ -180,7 +180,11 @@ enum Command {
     },
     /// VIctory Bogdy launcher contract (scripts/PREPARE_AMD.ps1): the same as
     /// `prepare-shaders --pipelines` for the title in `BOGDY_GAME_DIR`.
-    Prepare,
+    Prepare {
+        /// Worker threads for shader translation (the launcher's prepare_jobs row).
+        #[arg(long)]
+        jobs: Option<usize>,
+    },
     /// Pre-warm the gameplay disk shader cache (`BOGDY_CACHE_DIR/shaders`)
     /// using the exact same host device limits and cache key as `bogdy run`.
     PrepareShaders {
@@ -319,7 +323,7 @@ fn main() -> Result<()> {
             }
             translate::run(paths, validate, pipelines, list, jobs)
         }
-        Command::Prepare => prepare(),
+        Command::Prepare { jobs } => prepare(jobs),
         Command::PrepareShaders {
             paths,
             pipelines,
@@ -388,14 +392,14 @@ pub(crate) fn default_paths(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
 /// the title translated with a pipeline each (upstream's `prepare-shaders
 /// --pipelines`), then every pipeline the list of earlier runs names
 /// (`<cache>/pipelines/created-pipelines.bin`, as in V2.1).
-fn prepare() -> Result<()> {
+fn prepare(jobs: Option<usize>) -> Result<()> {
     // Full by default; BOGDY_PREPARE_MODE=balanced|fast picks the lighter modes.
     let mode = match std::env::var("BOGDY_PREPARE_MODE").ok().as_deref().map(str::trim) {
         Some(m) if m.eq_ignore_ascii_case("fast") => translate::PrepareMode::Fast,
         Some(m) if m.eq_ignore_ascii_case("balanced") => translate::PrepareMode::Balanced,
         _ => translate::PrepareMode::Full,
     };
-    translate::prepare_shaders(Vec::new(), mode, None)?;
+    translate::prepare_shaders(Vec::new(), mode, jobs)?;
     let done = bogdy_hle::modules::d3d12x::prepare_offline(|made, of| println!("prepare      {made} / {of} made"))
         .map_err(anyhow::Error::msg)?;
     println!(
