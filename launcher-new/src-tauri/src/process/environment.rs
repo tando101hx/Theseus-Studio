@@ -228,8 +228,7 @@ fn build_for_adapter(
         let values = settings::load(&config.paths.data_dir).unwrap_or_default();
         let generator = values.get("frame_generator").map(String::as_str).unwrap_or("");
         let multiplier = values.get("frame_generation").map(String::as_str).unwrap_or("");
-        let nvidia = crate::hardware::detect().vendor_id == Some(0x10de);
-        if generator == "xess" && matches!(multiplier, "3x" | "4x") && !nvidia {
+        if generator == "xess" && matches!(multiplier, "3x" | "4x") {
             let folder = root.join("XeSS-Multi");
             let mult = &multiplier[..1];
             let ini_name = format!("Theseus-{mult}x.ini");
@@ -245,6 +244,15 @@ fn build_for_adapter(
             }
             if let Some(name) = missing {
                 anyhow::bail!("XeSS-Multi component missing: {name}");
+            }
+            // Apply the chosen multiplier: OptiScaler reads OptiScaler.ini, so copy
+            // Theseus-3x.ini / Theseus-4x.ini over it whenever they differ.
+            let target = folder.join("OptiScaler.ini");
+            if let Ok(wanted) = fs::read(folder.join(&ini_name)) {
+                let same = fs::read(&target).map(|cur| cur == wanted).unwrap_or(false);
+                if !same {
+                    let _ = fs::write(&target, &wanted);
+                }
             }
             let mut c = config.clone();
             c.paths.engine_exe = folder.join("Theseus-Engine.exe");

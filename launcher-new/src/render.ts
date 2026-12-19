@@ -140,12 +140,10 @@ function selectedRuntimes() {
 
 function frameGenerationOptions(): SegmentedOption[] {
   const gen = settingValue('frame_generator')
-  const xessNonIntel = gen === 'xess' && !isIntelGpu()
+  // Theseus 2.0: XeSS 3×/4× via XeSS-Multi works on any GPU; only FSR is 2× only.
   const fsrOnly2x = gen === 'fsr' || (!isNvidiaGpu() && gen === 'default')
-  if (!xessNonIntel && !fsrOnly2x) return segmentedTitleControls.frame_generation
-  const reason = fsrOnly2x
-    ? 'FSR Frame Generation supports 2× only.'
-    : 'Intel XeSS Frame Generation runs at 2× on NVIDIA/AMD GPUs (3×/4× require Intel Arc).'
+  if (!fsrOnly2x) return segmentedTitleControls.frame_generation
+  const reason = 'FSR Frame Generation supports 2× only.'
   return segmentedTitleControls.frame_generation.map(opt =>
     opt.value === '3x' || opt.value === '4x' ? { ...opt, disabled: true, title: reason } : opt,
   )

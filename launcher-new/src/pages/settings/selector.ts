@@ -1,7 +1,7 @@
 import { icons } from '../../controls'
 import { getLanguage, t } from '../../i18n'
 import {
-  el, formatSliderReadout, getFieldDimState, isIntelGpu, isNvidiaGpu,
+  el, formatSliderReadout, getFieldDimState, isNvidiaGpu,
   selectedFrameGenProvider, settingValue, tx,
 } from '../../render'
 import { state } from '../../state'
@@ -238,8 +238,8 @@ function frameGeneratorNotes(key: string): { info: string[]; warn: string[] } {
   const nonDlss = gen === 'fsr' || gen === 'xess' || (!isNvidiaGpu() && gen === 'default')
   if (gen === 'fsr' || (!isNvidiaGpu() && gen === 'default')) {
     info.push(t('FSR Frame Generation supports 2× only.'))
-  } else if (gen === 'xess' && !isIntelGpu()) {
-    info.push(t('Intel XeSS Frame Generation runs at 2× on NVIDIA/AMD GPUs (3×/4× require Intel Arc).'))
+  } else if (gen === 'xess') {
+    // Theseus 2.0: XeSS 3×/4× through XeSS-Multi; nothing to warn about.
   } else {
     const provider = selectedFrameGenProvider()
     if (provider === 'unlocker' && settingCopy.useMfgUnlocker?.description) {
