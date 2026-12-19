@@ -60,3 +60,10 @@ F9 性能面板 / F10 画面设置 / F2 修改器（需开启插件）；修改�
 
 --- v1.7 (2026-12-19) ---
 - 修复 v1.6 在部分 CPU 上「预热异常结束，退出码 -1073741795 (0xC000001D 非法指令)」：v1.6 用 target-cpu=native（i7-12700KF）编译，带入了 AVX-VNNI (vpdpwssd) 与 AVX-512 指令；AMD Zen 4（如 Ryzen 5 7500F）及更老的 CPU 不支持 → 直接崩。改为 x86-64-v3（AVX2+FMA+BMI2，Haswell/Zen1 及以上），不再静态使用 AVX-VNNI/AVX-512。
+
+--- v1.8 (2026-12-19) 缝入 vodka-rdna 1.4.2 #349 / #348 ---
+- [A] 光查询保护（#349）：12 个 AMD 替换着色器（306e8053 3592426e 36f04a4e 3adb6fc8 3d121c93 9ac4b1d1 a1b20bc4 a74a0746 aeb93e08 b58eb3ca be59cd59 f22a76fc）把 Committed* 命中读数放到 [branch] if (命中) 之后，缺省 0/false，避免 RDNA4 上未命中就读导致设备丢失（上游 RX 9070 XT 100 次进世界丢 14 次 → 0 次）。
+- [B] 记录池扩容（#349）：新增 apps/bogdy/src/record_room.rs（移植自 vodka-rdna 1.4.2 record_room.rs），把标题的 48B×20000 记录池在区域剩余空间内扩到 40000；池满时返回"none"记录索引并写到线程本地内存，不再写 0x10 空指针崩溃。开关 BOGDY_RECORD_POOL（默认 40000，0=保持原样）；hooks.rs 增加 RecordRoom 表（同 b99f876b 构建，偏移与上游一致）。
+- [D] Ultra 设置锁（#348，larp-more-better v0.6.3）：新增 crates/bogdy-hle/src/settings/held.rs，默认锁住 rt_directional_shadows≤Low（高挡阳光下头发发光）、global_illumination_quality≤High（Ultra 户外白雾）、tree_quality/imposter_quality≤标题默认（更高树消失）、alpha_transmission≤标题默认（更高脸上彩噪）、rt_local_shadows≤标题默认（更高局部灯块状块）、tree_tessellation_enabled 默认关（闪烁+GPU 重）；BOGDY_ULTRA_HOLDS=0 全部放开，BOGDY_RT_SUN_ABOVE_LOW=1 / BOGDY_RT_GI_ULTRA=1 / BOGDY_TREES_ABOVE_RETAIL=1 / BOGDY_THIN_LIGHT_ABOVE_RETAIL=1 / BOGDY_RT_LOCAL_SHADOWS_ABOVE_RETAIL=1 单放。
+- 新开关登记：pipeline/manifest.rs 运行时列表 + scripts/engine-switches.txt。
+- 验证：12 个着色器主 DXIL + 10 个 AMD_VARIANT_NO_CAND_CAP 变体 DXC 重编通过；bogdy-game/bogdy-hle/bogdy-shader/bogdy 单测全过（85 / 530+11 / 265 / 4）；新引擎 Theseus-Engine.exe 已重编 x86-64-v3 并去 debug 段（SHA-256 d1f25ff7…3dc1），12 个重编 DXIL 已覆盖进 Theseus/shader-replace-amd（含 rt-uncapped）。

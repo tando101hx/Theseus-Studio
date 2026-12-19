@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.8] - 2026-12-19
+
+Ported from vodka-rdna 1.4.2 (#349, #348) — "ABD" batch. C (LOOP_TAILS) not included.
+
+### Added
+- **RDNA 4 ray-query crash guard (#349)**: 12 AMD replacement shaders read `Committed*` hit data only behind `[branch] if (<hit>)` (306e8053 3592426e 36f04a4e 3adb6fc8 3d121c93 9ac4b1d1 a1b20bc4 a74a0746 aeb93e08 b58eb3ca be59cd59 f22a76fc); AMD variants kept (`AMD_VARIANT_NO_CAND_CAP` / `AMD_VARIANT_SHADOW_TILE_MERGE`). Upstream: 14/100 world loads lost on RX 9070 XT → 0/100.
+- **Record pool 20,000 → 40,000 with a full-pool fallback (#349)**: `apps/bogdy/src/record_room.rs` (ported from vodka-rdna `apps/larp/src/record_room.rs`) grows the title's 48-byte x 20,000 record pool into the rest of its memory region right after the frame heaps are laid out, and turns a null record at its end into the record-for-none + thread-local memory instead of an access violation at title+0x4f3fc13. Switch `BOGDY_RECORD_POOL` (default 40000, 0 = title's pool). `bogdy_game::hooks::RecordRoom` table (same b99f876b build, offsets as upstream).
+- **Ultra setting holds (#348, larp-more-better v0.6.3)**: `crates/bogdy-hle/src/settings/held.rs` — `rt_directional_shadows` held at Low (hair glows in sunlight), `global_illumination_quality` Ultra held at High (white fog outdoors), `tree_quality` / `imposter_quality` / `alpha_transmission` / `rt_local_shadows` held at the title's own (vanishing trees, coloured noise on faces, blocky lamp tiles), `tree_tessellation_enabled` off unless set. `BOGDY_ULTRA_HOLDS=0` lifts all; `BOGDY_RT_SUN_ABOVE_LOW`, `BOGDY_RT_GI_ULTRA`, `BOGDY_TREES_ABOVE_RETAIL`, `BOGDY_THIN_LIGHT_ABOVE_RETAIL`, `BOGDY_RT_LOCAL_SHADOWS_ABOVE_RETAIL` lift one each.
+
+### Changed
+- New switches registered in the warm-manifest runtime-only list (`pipeline/manifest.rs`) and `scripts/engine-switches.txt`.
+- Rebuilt `Theseus-Engine.exe` with `-C target-cpu=x86-64-v3`, debug sections stripped (SHA-256 `d1f25ff7…3dc1`); rebuilt 12 DXIL + 10 `AMD_VARIANT_NO_CAND_CAP` variants copied into `shader-replace-amd`.
+
 All notable changes to VIctory Bogdy. Credits for the programs this one is based on, and for every piece of
 ported code, are in [NOTICE.md](NOTICE.md); their own history stays in their repositories and in this
 repository's Git history.

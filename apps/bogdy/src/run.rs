@@ -323,6 +323,7 @@ pub fn run(
     crate::hooks::population(&hash, image.base());
     crate::hooks::aim_vignette(&hash, image.base());
     crate::hooks::rain_height_range(&hash, image.base());
+    crate::record_room::install(&hash, image.base());
     crate::weather::install(&hash, image.base());
     // VIctory Bogdy V2.2: `BOGDY_NO_SPEED_DROP=1`: the title keeps rising texture bands at speed (off by default).
     // SAFETY: the mapped title image; the hold only writes one f32 global of it.

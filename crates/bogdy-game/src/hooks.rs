@@ -1274,6 +1274,9 @@ pub struct Hooks {
     /// The aim and speed vignette's two blocks (`apps/bogdy` `hooks.rs` `aim_vignette`).
     pub aim_vignette: Option<AimVignette>,
     pub population: Option<Population>,
+    /// The record pool's room (vodka-rdna 1.4.2 #349): the pool is made
+    /// with 20,000 records; raised into the rest of its region here.
+    pub record_room: Option<RecordRoom>,
 }
 
 const HOOKS: &[Hooks] = &[Hooks {
@@ -2169,6 +2172,22 @@ const HOOKS: &[Hooks] = &[Hooks {
             rip_relative: &[4],
         },
     }),
+    // Ported from vodka-rdna 1.4.2 #349 (`apps/larp` record_room.rs, larp-game
+    // hooks.rs): the record pool grows from the title's 20,000 records into the
+    // rest of its region, and its end gives the record for none instead of
+    // crashing. Offsets are the same build hash as upstream.
+    record_room: Some(RecordRoom {
+        laid_out: CallSite { rva: 0xCB_A720, bytes: [0xE8, 0x4B, 0xDA, 0x00, 0x00] },
+        records: 0x77A_E2F8,
+        bytes: 0x77A_E300,
+        region: 0x77A_EB08,
+        region_size: 0x77A_EB18,
+        seen: &[49_283_072],
+        record: 48,
+        most: 40_000,
+        taken: Function { rva: 0x4F3_FC06, entry: &[0x89, 0x06, 0x48, 0x89, 0xF8], rip_relative: &[] },
+        none: 0x6BA_7C30,
+    }),
 }];
 
 /// The title's first-person view, which no control of its reaches
@@ -2306,6 +2325,41 @@ pub struct Population {
     pub vehicle_density: Function,
     /// `CVehiclePopulation` parked/ambient vehicle density multiplier (leaf returning `f32` in `xmm0`).
     pub vehicle_parked_density: Function,
+}
+
+/// The room of the record pool ([`RecordPool`]): where the title keeps its
+/// extent, laid out once behind the frame heaps of one memory region.
+/// Ported from vodka-rdna 1.4.2 (`RecordRoom`, #349 · apps/bogdy `record_room.rs`).
+#[derive(Debug, Clone, Copy)]
+pub struct RecordRoom {
+    /// The call of the function that lays the frame heaps out; the pool is
+    /// made from the extent after it returns.
+    pub laid_out: CallSite,
+    /// Offsets in the image: the records' address (u64) and their size in
+    /// bytes (u32).
+    pub records: usize,
+    pub bytes: usize,
+    /// The region's address and its size in bytes (u64 each). The records
+    /// are the last thing the title puts in it.
+    pub region: usize,
+    pub region_size: usize,
+    /// The regions, by size in bytes, whose rest behind the records was
+    /// seen unused in play. The Series S and Series X profiles have the same:
+    /// 49,283,072, the records 37,748,736 into it.
+    pub seen: &'static [usize],
+    /// A record's size, and the most records the title's code is safe with:
+    /// the list of those given back in a frame (image+0x8F71F50, filled by
+    /// title+0xB4480) has this many places and no check. The pool itself
+    /// could have 131,071.
+    pub record: usize,
+    pub most: usize,
+    /// In the pool's allocator, behind its lock: `mov [rsi],eax` (the
+    /// record's index, to the caller) and `mov rax,rdi` (its address). With
+    /// no record left rdi is null here, and the record is written next.
+    pub taken: Function,
+    /// The index (u32) of the record that stands for none: made first, what
+    /// a set is created with, never given back.
+    pub none: usize,
 }
 
 /// The hooks of the build with this BLAKE3 hash, if we have any for it.

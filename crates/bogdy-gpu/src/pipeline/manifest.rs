@@ -254,6 +254,15 @@ const RUNTIME_ONLY: &[&str] = &[
     "BOGDY_XESS_REACTIVE",
     // Runtime only: first-world RT tracing hold; no shader or blob changes.
     "BOGDY_RT_HOLD_FRAMES",
+    // Runtime only: record pool size (vodka-rdna 1.4.2 #349) and _held.rs setting holds (#348);
+    // neither changes shader input.
+    "BOGDY_RECORD_POOL",
+    "BOGDY_ULTRA_HOLDS",
+    "BOGDY_RT_SUN_ABOVE_LOW",
+    "BOGDY_RT_GI_ULTRA",
+    "BOGDY_TREES_ABOVE_RETAIL",
+    "BOGDY_THIN_LIGHT_ABOVE_RETAIL",
+    "BOGDY_RT_LOCAL_SHADOWS_ABOVE_RETAIL",
 ];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 3] = ["BOGDY_PRELOAD_", "BOGDY_LOG_", "BOGDY_FRAME_WARP"];
