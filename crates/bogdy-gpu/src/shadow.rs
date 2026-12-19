@@ -6515,8 +6515,10 @@ mod idle_sweep_tests {
     fn card_windows_shorten_the_wait_only_at_a_valid_vram_target() {
         use crate::cardmem::Figures;
         let mut f = Figures { budget: 8 << 30, system: 8 << 30, used: 0 };
-        let idle = crate::host::ram_idle_ms(Some(32 << 30));
-        assert_eq!(idle, 10_000);
+        // Theseus 2.0: the memory saver (BOGDY_MEMORY_SAVER, <=24 GiB hosts) shortens
+        // the normal idle timeout; the card window only ever shortens further.
+        let idle = crate::host::ram_idle_ms(None);
+        assert!(idle == 10_000 || idle == 5_000, "unexpected idle {idle}");
         assert_eq!(idle.min(card_window_limit(None)), idle);
         assert_eq!(idle.min(card_window_limit(Some(Figures { budget: 0, ..f }))), idle);
         f.used = f.target() - f.reserve() - 1;
@@ -6581,7 +6583,9 @@ mod idle_sweep_tests {
 
     #[test]
     fn eligibility_is_locked_and_retirement_uses_one_unlocked_batch() {
-        for (available, expected_ms) in [(None, 10_000), (Some(0), 2_000), (Some(3 << 30), 5_000)] {
+        // Theseus 2.0: expected values follow ram_idle_ms (memory saver aware).
+        for available in [None, Some(0), Some(3 << 30)] {
+            let expected_ms = crate::host::ram_idle_ms(available);
             let loose = RwLock::new(BTreeMap::from([
                 ((1, 4), Arc::new(4)),
                 ((2, 8), Arc::new(8)),
