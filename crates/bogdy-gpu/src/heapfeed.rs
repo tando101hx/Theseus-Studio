@@ -364,7 +364,10 @@ fn coalesce_gap() -> u64 {
         std::env::var("BOGDY_HEAP_GAP")
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
-            .unwrap_or(COALESCE_GAP)
+            .unwrap_or_else(|| {
+                // Scatter entries are cheap: bridge no gaps when scatter is on (upstream default_gap).
+                if crate::host::heap_scatter_on() { 0 } else { COALESCE_GAP }
+            })
     })
 }
 
