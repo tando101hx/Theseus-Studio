@@ -143,6 +143,8 @@ pub enum Switch {
     /// Each DualSense trigger's effect strength.
     DsStrengthLeft,
     DsStrengthRight,
+    /// DualSense actuator haptics gain in dB (`bogdy_hle` haptics, -24..=24).
+    HapticsGainDb,
     /// The dynamic weather fixes (`apps/bogdy` `weather`).
     WeatherFix,
     /// The finished picture's exposure offset in EV (`bogdy_gpu::planes`).
@@ -190,6 +192,7 @@ impl Switch {
             Switch::DsLightbar => "BOGDY_DS_LIGHTBAR",
             Switch::DsStrengthLeft => "BOGDY_DS_TRIGGER_STRENGTH_L",
             Switch::DsStrengthRight => "BOGDY_DS_TRIGGER_STRENGTH_R",
+            Switch::HapticsGainDb => "BOGDY_HAPTICS_GAIN_DB",
             Switch::WeatherFix => "BOGDY_WEATHER_FIX",
             Switch::Exposure => "BOGDY_EXPOSURE",
             Switch::DiscordPresence => "VICTORY_DISCORD_PRESENCE",
@@ -216,6 +219,7 @@ impl Switch {
             Switch::DsLightbar => Some("game"),
             Switch::DsStrengthLeft => Some("strong"),
             Switch::DsStrengthRight => Some("medium"),
+            Switch::HapticsGainDb => Some("8"),
             Switch::WeatherFix | Switch::SkipIntro => Some("off"),
             Switch::DiscordPresence => Some("on"),
             Switch::Exposure => Some("0.0"),
@@ -1366,6 +1370,19 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("medium", 1.0), c("strong", 0.0), c("weak", 2.0), c("off", 3.0)],
         when: When::Now,
         env: Some("BOGDY_DS_TRIGGER_STRENGTH_R"),
+    },
+    Setting {
+        key: "haptics_gain_db",
+        page: Page::Picture,
+        label: "Haptics strength (dB)",
+        about: "Gain of the DualSense actuator haptics: -24 to +24 dB (default +8). Higher is stronger; 0 is the title's own level.",
+        target: Target::Switch(Switch::HapticsGainDb),
+        choices: &[
+            c("-12", -12.0), c("-6", -6.0), c("0", 0.0), c("4", 4.0), c("8", 8.0),
+            c("12", 12.0), c("16", 16.0), c("20", 20.0), c("24", 24.0),
+        ],
+        when: When::Now,
+        env: Some("BOGDY_HAPTICS_GAIN_DB"),
     },
     Setting {
         key: "ray_tracing",

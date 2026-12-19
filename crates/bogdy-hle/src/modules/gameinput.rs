@@ -194,6 +194,26 @@ pub fn xinput_connected() -> bool {
 /// Installs the DualSense adaptive-trigger, R2 vehicle notch, PS5 rumble curve,
 /// dynamic light bar and USB PadHaptics hooks (ported from bogdycity/bogdy
 /// #1525/#1380/#1672). Call once the title is mapped, before it runs.
+/// Theseus 2.0: live DualSense haptics gain (dB) from the settings (F10/ini/launcher).
+pub fn set_haptics_gain_db(spec: Option<&str>) {
+    #[cfg(windows)]
+    {
+        haptics::set_gain_from_text(spec);
+    }
+    #[cfg(not(windows))]
+    let _ = spec;
+}
+
+/// Theseus 2.0: live left-trigger effect strength (`strong`/`medium`/`weak`/`off`).
+pub fn set_trigger_strength_left(spec: Option<&str>) {
+    playstation::set_live_trigger_intensity_left(spec);
+}
+
+/// Theseus 2.0: live right-trigger effect strength (`strong`/`medium`/`weak`/`off`).
+pub fn set_trigger_strength_right(spec: Option<&str>) {
+    playstation::set_live_trigger_intensity_right(spec);
+}
+
 pub fn install_dualsense_triggers() {
     #[cfg(windows)]
     {

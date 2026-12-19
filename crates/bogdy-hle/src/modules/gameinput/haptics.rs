@@ -388,6 +388,16 @@ pub(super) fn set_gain_db(db: f32) {
     }
 }
 
+/// Theseus 2.0: live gain from a setting's text (dB, -24..=24; anything else keeps
+/// the current gain), so the F10 / settings.ini row and the launcher variable both
+/// move the actuator strength without a restart.
+pub(super) fn set_gain_from_text(spec: Option<&str>) {
+    let db = spec.and_then(|v| v.trim().parse::<f32>().ok()).filter(|db| db.is_finite());
+    if let Some(linear) = db.and_then(linear_gain) {
+        GAIN.store(linear.to_bits(), Ordering::Relaxed);
+    }
+}
+
 /// Whether the PadHaptics mixer hook is installed (so live toggling is available).
 #[cfg(windows)]
 #[allow(dead_code)] // live F10 setting in LarpCity; BOGDY sets it at start

@@ -444,12 +444,27 @@ fn ours(def: &Setting, value: Option<f64>) {
                 Switch::DiscordPresence => {
                     crate::discord::set(crate::discord::enabled(bogdy_core::switches::var(switch.var()).as_deref()));
                 }
+                Switch::HapticsGainDb => {
+                    let text = bogdy_core::switches::var(switch.var());
+                    crate::modules::gameinput::set_haptics_gain_db(text.as_deref());
+                }
+                Switch::DsTriggers | Switch::DsHaptics | Switch::DsLightbar => {
+                    // Theseus 2.0: the pad-side switches are read once at startup by
+                    // the DualSense module; expose the current value for the F10 row.
+                }
+                Switch::DsStrengthLeft => {
+                    let text = bogdy_core::switches::var(switch.var());
+                    crate::modules::gameinput::set_trigger_strength_left(text.as_deref());
+                }
+                Switch::DsStrengthRight => {
+                    let text = bogdy_core::switches::var(switch.var());
+                    crate::modules::gameinput::set_trigger_strength_right(text.as_deref());
+                }
                 // Exposure is read per-frame by the planes pass (`bogdy_gpu::planes`)
                 // through the switch, nothing to push.
                 Switch::Exposure | Switch::HostRt | Switch::Ultrawide | Switch::WeatherFix | Switch::SkipIntro
                 | Switch::FsrVersion | Switch::FsrHudless | Switch::Anisotropy | Switch::DlssPreset
-                | Switch::DsTriggers | Switch::DsHaptics | Switch::DsLightbar | Switch::DsStrengthLeft
-                | Switch::DsStrengthRight | Switch::NvapiCvv | Switch::Vsync | Switch::PadButton(_) => {}
+                | Switch::NvapiCvv | Switch::Vsync | Switch::PadButton(_) => {}
                 Switch::Language => {}
             }
         }
@@ -593,6 +608,18 @@ pub fn prepare_screen_effects(path: &Path) {
 /// Reads the settings file at `path`, writing it with its defaults first
 /// if there is none, and says in the log what it changes. Call before the
 /// title runs.
+/// Theseus 2.0: apply the DualSense live settings once at startup so the file's
+/// values (haptics gain / trigger strengths) reach the pad module even before the
+/// title's first settings apply.
+fn apply_pad_defaults() {
+    let var = |name: &str| bogdy_core::switches::var(name);
+    if let Some(text) = var("BOGDY_HAPTICS_GAIN_DB") {
+        crate::modules::gameinput::set_haptics_gain_db(Some(&text));
+    }
+    crate::modules::gameinput::set_trigger_strength_left(var("BOGDY_DS_TRIGGER_STRENGTH_L").as_deref());
+    crate::modules::gameinput::set_trigger_strength_right(var("BOGDY_DS_TRIGGER_STRENGTH_R").as_deref());
+}
+
 pub fn load(path: PathBuf) {
     let text = match read_settings(&path) {
         Ok(Some(text)) => text,
@@ -629,6 +656,7 @@ pub fn load(path: PathBuf) {
     }
     bogdy_gpu::cardmem::observe_settings(&path, vram_choices);
     install(path, file, opts);
+    apply_pad_defaults();
 }
 
 // Read the running choices, including environment pins and live F10 changes.

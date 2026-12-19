@@ -366,6 +366,12 @@ fn lock_triggers(slot: &'static std::sync::Mutex<Triggers>) -> Triggers {
 /// back to `BOGDY_DS_TRIGGER_STRENGTH` env var, defaulting to `Strong`).
 static LIVE_TRIGGER_INTENSITY: std::sync::atomic::AtomicU8 =
     std::sync::atomic::AtomicU8::new(0xFF);
+/// Theseus 2.0: each trigger's own live strength (`0xFF`: fall back to the
+/// single `LIVE_TRIGGER_INTENSITY` / configured value).
+static LIVE_TRIGGER_INTENSITY_L: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(0xFF);
+static LIVE_TRIGGER_INTENSITY_R: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(0xFF);
 
 fn configured_trigger_intensity() -> super::ps5_trigger::Intensity {
     static INTENSITY: std::sync::LazyLock<super::ps5_trigger::Intensity> =
@@ -393,6 +399,36 @@ pub(super) fn trigger_intensity() -> super::ps5_trigger::Intensity {
 pub(super) fn set_live_trigger_intensity(spec: &str) {
     let intensity = super::ps5_trigger::Intensity::parse(Some(spec));
     LIVE_TRIGGER_INTENSITY.store(intensity as u8, std::sync::atomic::Ordering::Release);
+    LIVE_TRIGGER_INTENSITY_L.store(0xFF, std::sync::atomic::Ordering::Release);
+    LIVE_TRIGGER_INTENSITY_R.store(0xFF, std::sync::atomic::Ordering::Release);
+}
+
+/// Theseus 2.0: the left trigger's strength, the right's when only one side is set.
+fn trigger_intensity_side(side: &std::sync::atomic::AtomicU8) -> super::ps5_trigger::Intensity {
+    let raw = side.load(std::sync::atomic::Ordering::Acquire);
+    if raw == 0xFF {
+        trigger_intensity()
+    } else {
+        super::ps5_trigger::Intensity::from_raw(raw)
+    }
+}
+
+/// Theseus 2.0: live left-trigger strength from a setting's text.
+pub(super) fn set_live_trigger_intensity_left(spec: Option<&str>) {
+    let intensity = match spec.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) => super::ps5_trigger::Intensity::parse(Some(s)),
+        None => super::ps5_trigger::Intensity::Strong,
+    };
+    LIVE_TRIGGER_INTENSITY_L.store(intensity as u8, std::sync::atomic::Ordering::Release);
+}
+
+/// Theseus 2.0: live right-trigger strength from a setting's text.
+pub(super) fn set_live_trigger_intensity_right(spec: Option<&str>) {
+    let intensity = match spec.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) => super::ps5_trigger::Intensity::parse(Some(s)),
+        None => super::ps5_trigger::Intensity::Medium,
+    };
+    LIVE_TRIGGER_INTENSITY_R.store(intensity as u8, std::sync::atomic::Ordering::Release);
 }
 
 /// The effects to send: the title's own effects (from the hook) when it
@@ -412,14 +448,16 @@ pub(super) fn triggers() -> Triggers {
         TriggerSetting::Demo => return title_demo_effect(),
         _ => {}
     }
-    let intensity = trigger_intensity();
-    if intensity == super::ps5_trigger::Intensity::Off {
+    // Theseus 2.0: each trigger uses its own live strength, falling back to the single one.
+    let raw = per_trigger(lock_triggers(&HOOKED), lock_triggers(&LEVELS));
+    let left = trigger_intensity_side(&LIVE_TRIGGER_INTENSITY_L);
+    let right = trigger_intensity_side(&LIVE_TRIGGER_INTENSITY_R);
+    if left == super::ps5_trigger::Intensity::Off && right == super::ps5_trigger::Intensity::Off {
         return Triggers::default();
     }
-    let raw = per_trigger(lock_triggers(&HOOKED), lock_triggers(&LEVELS));
     Triggers {
-        left: super::ps5_trigger::scale_encoded(raw.left, intensity),
-        right: super::ps5_trigger::scale_encoded(raw.right, intensity),
+        left: super::ps5_trigger::scale_encoded(raw.left, left),
+        right: super::ps5_trigger::scale_encoded(raw.right, right),
     }
 }
 
