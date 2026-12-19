@@ -4,6 +4,13 @@ All notable changes to VIctory Bogdy. Credits for the programs this one is based
 ported code, are in [NOTICE.md](NOTICE.md); their own history stays in their repositories and in this
 repository's Git history.
 
+## [2.4.0-vodka077-vram] - 2026-12-19
+
+### Changed
+- VODKA 0.7.7 VRAM wave: texheap compaction slack past budget (2 blocks when over budget), poolheap tiled alias via new alias_tiled_allowed (BOGDY_ALIAS_TILED opt-in on AMD), pieces::CHUNK pub(crate).
+- Tried and reverted: heaps.rs / pager.rs (upstream tests depend on upstream-only internals).
+- PGO build blocked: windows-gnu has no profiler_builtins; -Zbuild-std core fails; no MSVC linker/SDK.
+
 ## [2.4.0-vrdna257] - 2026-12-19
 
 ### Added
