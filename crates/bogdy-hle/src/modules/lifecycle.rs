@@ -159,21 +159,16 @@ fn hook(hwnd: HWND) {
         let title = wm::GetWindowLongPtrW(hwnd, wm::GWLP_WNDPROC);
         wm::SetPropW(hwnd, TITLE_PROC, title as *mut c_void);
         wm::SetWindowLongPtrW(hwnd, wm::GWLP_WNDPROC, window_proc as *const () as isize);
-        if wm::GetParent(hwnd).is_null() {
-            // VIctory Bogdy: the caption and the VI icon (bogdy_gpu::branding).
-            wm::SetWindowTextW(hwnd, bogdy_gpu::branding::window_title_wide().as_ptr());
-            // The executable's icon resource 1 (apps/bogdy/build.rs); shared, never destroyed.
-            static ICON: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-            let icon = *ICON.get_or_init(|| {
-                let instance =
-                    windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null());
-                wm::LoadIconW(instance, 1usize as windows_sys::core::PCWSTR) as usize
-            });
-            if icon != 0 {
-                wm::SendMessageW(hwnd, wm::WM_SETICON, wm::ICON_SMALL as usize, icon as LPARAM);
-                wm::SendMessageW(hwnd, wm::WM_SETICON, wm::ICON_BIG as usize, icon as LPARAM);
-            }
-        }
+    }
+}
+
+/// A later subclass gets first refusal on cursor and mouse messages.
+/// Never splice it out or install our procedure again above it.
+pub(crate) fn title_subclassed(hwnd: HWND) -> bool {
+    // SAFETY: read-only queries on our foreground window.
+    unsafe {
+        !wm::GetPropW(hwnd, TITLE_PROC).is_null()
+            && wm::GetWindowLongPtrW(hwnd, wm::GWLP_WNDPROC) != window_proc as *const () as isize
     }
 }
 
@@ -233,8 +228,6 @@ pub(crate) fn window_gone() {
 /// Stop accepting async saves and drain pending commits while the save
 /// workers are still running. Call only when the title is ending.
 pub fn drain_saves() {
-    // `BOGDY_PROFILE`: the whole run's report, before the other threads end.
-    bogdy_gpu::prof::finish();
     super::xgamesave::shutdown();
 }
 
@@ -339,6 +332,8 @@ fn end() {
     super::gameinput::shutdown();
     // Compiled host pipelines kept for the next run.
     bogdy_gpu::pipeline::save_pipeline_cache();
+    bogdy_gpu::dlss::nr::clean_exit(0);
+    bogdy_core::logging::shutdown();
     // SAFETY: ends this process, as the console ends a suspended title.
     unsafe { TerminateProcess(GetCurrentProcess(), 0) };
 }

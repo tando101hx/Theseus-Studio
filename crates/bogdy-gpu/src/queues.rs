@@ -89,42 +89,17 @@ pub(crate) const COMPUTE: usize = 1;
 pub(crate) fn async_compute() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        // VODKA benchmarked +14.2% city 1% lows. Default ON on non-AMD cards;
-        // AMD can opt in explicitly (BOGDY_ASYNC_COMPUTE=1) without changing
-        // the engine default for every AMD user. `0`/`off` always disables it.
-        let on = async_compute_selection(
-            crate::vendor::card_vendor() == Some(crate::vendor::AMD),
-            std::env::var("BOGDY_ASYNC_COMPUTE").ok().as_deref(),
-            one(),
-        );
+        // Default ON in BOGDY (benchmarked +14.2% city 1% lows, faster load); opt out via `BOGDY_ASYNC_COMPUTE=0`/`off`.
+        let on = !one()
+            && match std::env::var("BOGDY_ASYNC_COMPUTE").ok().as_deref().map(str::trim) {
+                Some("0" | "off" | "false" | "no" | "OFF" | "FALSE" | "NO") => false,
+                _ => true,
+            };
         if on {
             tracing::info!("host queues: true async compute queue enabled (BOGDY_ASYNC_COMPUTE=1)");
         }
         on
     })
-}
-
-fn async_compute_selection(is_amd: bool, requested: Option<&str>, one_queue: bool) -> bool {
-    if one_queue {
-        return false;
-    }
-    let override_on = || {
-        requested.map(str::trim).map(str::to_ascii_lowercase).is_some_and(|v| {
-            matches!(v.as_str(), "1" | "on" | "true" | "yes")
-        })
-    };
-    let override_off = || {
-        requested.map(str::trim).map(str::to_ascii_lowercase).is_some_and(|v| {
-            matches!(v.as_str(), "0" | "off" | "false" | "no")
-        })
-    };
-    if override_off() {
-        false
-    } else if override_on() {
-        true
-    } else {
-        !is_amd
-    }
 }
 
 /// The D3D12 command queue type for host queue [`COMPUTE`].
@@ -293,7 +268,7 @@ fn recent_compute(frame: u64, last: u64) -> bool {
 /// Expose the upload fence ahead of title work only while compute is active.
 pub(crate) fn split_async_prelude() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| async_compute() && !std::env::var("LARP_ASYNC_PRELUDE_SPLIT")
+    *ON.get_or_init(|| async_compute() && !std::env::var("BOGDY_ASYNC_PRELUDE_SPLIT")
         .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no")))
         && recent_compute(crate::frame::current(), LAST_COMPUTE_FRAME.load(std::sync::atomic::Ordering::Relaxed))
 }
@@ -541,30 +516,4 @@ pub(crate) fn line(frames: f64) {
         u[GRAPHICS][2],
         u[COMPUTE][2],
     );
-}
-
-#[cfg(test)]
-mod async_compute_tests {
-    use super::async_compute_selection;
-
-    #[test]
-    fn async_compute_selection_prefers_the_platform_default() {
-        assert!(async_compute_selection(false, None, false));
-        assert!(!async_compute_selection(true, None, false));
-        assert!(!async_compute_selection(false, None, true));
-        assert!(!async_compute_selection(true, Some("1"), true));
-    }
-
-    #[test]
-    fn async_compute_selection_honors_explicit_amd_and_off_overrides() {
-        for on in ["1", "on", "true", "YES", " 1 "] {
-            assert!(async_compute_selection(true, Some(on), false), "{on}");
-        }
-        for off in ["0", "off", "false", "NO", " 0 "] {
-            assert!(!async_compute_selection(false, Some(off), false), "{off}");
-            assert!(!async_compute_selection(true, Some(off), false), "{off}");
-        }
-        assert!(async_compute_selection(false, Some("maybe"), false));
-        assert!(!async_compute_selection(true, Some("maybe"), false));
-    }
 }

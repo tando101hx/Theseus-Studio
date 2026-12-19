@@ -3,10 +3,10 @@
 //! `XDisplayTryEnableHdrMode` and configures the swap chain color space
 //! (`DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020`).
 //!
-//! Ported code: see NOTICE.md.
+//! Ported from Darner / bandaid (`hdr.rs`, GPL-3.0-or-later).
 
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
@@ -19,51 +19,30 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::core::Interface;
 
 static HDR_ACTIVE: AtomicBool = AtomicBool::new(false);
-/// Setting from `settings.ini` (`0` = unset: auto, `1` = off, `2` = on, `3` = auto).
+/// Setting override from `settings.ini` (`0` = unset, `1` = off, `2` = on).
 static HDR_ASKED: AtomicU8 = AtomicU8::new(0);
 
-/// Sets the HDR10 preference from `settings.ini` (before the first HDR
-/// query): `Some(true)` on, `Some(false)` off, `None` auto (on only where
-/// Windows reports HDR on the output, [`hdr_supported_output`]).
-pub fn ask_hdr(choice: Option<bool>) {
-    HDR_ASKED.store(
-        match choice {
-            Some(true) => 2,
-            Some(false) => 1,
-            None => 3,
-        },
-        Ordering::Release,
-    );
+/// Sets the HDR10 preference from `settings.ini` (before the first HDR query).
+pub fn ask_hdr(on: bool) {
+    HDR_ASKED.store(if on { 2 } else { 1 }, Ordering::Release);
 }
 
-/// Whether HDR10 output is asked for: `BOGDY_HDR` (`1`/`on`, `auto`, or
-/// `0`/`off`), else `settings.ini` (`hdr = on|auto|off`), auto by default.
-/// Auto and on both still need Windows HDR on the display: DXGI decides
-/// (falls back to SDR cleanly otherwise).
+/// Whether HDR10 output was opted in via `BOGDY_HDR=1` or `settings.ini` (`hdr = on`).
 pub fn hdr_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         if let Ok(v) = std::env::var("BOGDY_HDR") {
-            return asked_on(&v) || asked_auto(&v);
+            return asked_on(&v);
         }
-        HDR_ASKED.load(Ordering::Acquire) != 1
+        if let Ok(v) = std::env::var("DARNER_HDR") {
+            return asked_on(&v);
+        }
+        HDR_ASKED.load(Ordering::Acquire) == 2
     })
-}
-
-/// Whether HDR was asked for as automatic (not forced on).
-fn hdr_auto() -> bool {
-    if let Ok(v) = std::env::var("BOGDY_HDR") {
-        return asked_auto(&v);
-    }
-    matches!(HDR_ASKED.load(Ordering::Acquire), 0 | 3)
 }
 
 fn asked_on(value: &str) -> bool {
     matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes")
-}
-
-fn asked_auto(value: &str) -> bool {
-    matches!(value.trim().to_ascii_lowercase().as_str(), "2" | "auto" | "automatic" | "")
 }
 
 /// Whether the swap chain is currently presenting in HDR10 (PQ / BT.2020).
@@ -75,8 +54,6 @@ pub fn hdr_active() -> bool {
 pub fn status() -> String {
     if hdr_active() {
         format!("Active: HDR10 (paper white {:.0} nits).", paper_white())
-    } else if hdr_enabled() && hdr_auto() {
-        "Auto: Windows HDR is off on this display, running SDR.".into()
     } else if hdr_enabled() {
         "Requested, but Windows HDR is off on this display (running SDR).".into()
     } else {
@@ -84,17 +61,52 @@ pub fn status() -> String {
     }
 }
 
-/// SDR UI paper white brightness in nits on an HDR10 output (`BOGDY_HDR_PAPER_WHITE`, 80..=500, default 150).
+/// SDR UI paper white brightness in nits on an HDR10 output, 80..=500:
+/// `BOGDY_HDR_PAPER_WHITE`, else the `hdr_paper_white` setting, else
+/// `DARNER_HDR_PAPER_WHITE`, else 150. Read at every use, so a change from
+/// the F10 menu shows from the next frame.
 pub fn paper_white() -> f32 {
-    static NITS: OnceLock<f32> = OnceLock::new();
-    *NITS.get_or_init(|| {
-        std::env::var("BOGDY_HDR_PAPER_WHITE")
-            .ok()
-            .and_then(|s| s.trim().parse::<f32>().ok())
-            .filter(|v| v.is_finite())
-            .unwrap_or(150.0)
-            .clamp(80.0, 500.0)
+    let (bogdy, darner) = paper_white_env();
+    let asked = match PAPER_WHITE_ASKED.load(Ordering::Relaxed) {
+        0 => None,
+        bits => Some(f32::from_bits(bits)),
+    };
+    bogdy.or(asked).or(darner).unwrap_or(150.0)
+}
+
+fn paper_white_env() -> (Option<f32>, Option<f32>) {
+    static ENV: OnceLock<(Option<f32>, Option<f32>)> = OnceLock::new();
+    *ENV.get_or_init(|| {
+        let var = |name| std::env::var(name).ok().as_deref().and_then(parse_paper_white);
+        (var("BOGDY_HDR_PAPER_WHITE"), var("DARNER_HDR_PAPER_WHITE"))
     })
+}
+
+/// Preserve the model's pre-slider exposure for the whole run. A live HUD
+/// adjustment must not change the neural renderer's input or its history.
+pub(crate) fn scene_paper_white() -> f32 {
+    let (bogdy, darner) = paper_white_env();
+    bogdy.or(darner).unwrap_or(150.0)
+}
+
+/// The paper white asked for by `settings.ini` or the F10 menu, as `f32`
+/// bits (`0`: none).
+static PAPER_WHITE_ASKED: AtomicU32 = AtomicU32::new(0);
+
+/// Sets the paper white from `settings.ini` or the F10 menu (`None`: the
+/// default). `BOGDY_HDR_PAPER_WHITE` wins over it.
+pub fn ask_paper_white(nits: Option<f32>) {
+    let bits = nits.and_then(held_paper_white).map_or(0, f32::to_bits);
+    PAPER_WHITE_ASKED.store(bits, Ordering::Relaxed);
+}
+
+/// A paper white given as text: a finite number of nits, held to 80..=500.
+pub fn parse_paper_white(text: &str) -> Option<f32> {
+    text.trim().parse::<f32>().ok().and_then(held_paper_white)
+}
+
+fn held_paper_white(nits: f32) -> Option<f32> {
+    nits.is_finite().then(|| nits.clamp(80.0, 500.0))
 }
 
 /// SMPTE ST 2084 constants.
@@ -194,6 +206,7 @@ pub fn display_info() -> Option<[f32; 3]> {
             return None;
         }
         let override_max = std::env::var("BOGDY_HDR_MAX_NITS")
+            .or_else(|_| std::env::var("DARNER_HDR_MAX_NITS"))
             .ok()
             .and_then(|v| v.trim().parse::<f32>().ok())
             .map(|n| n.clamp(200.0, 10_000.0));
@@ -310,12 +323,20 @@ mod tests {
     }
 
     #[test]
-    fn hdr_auto_is_its_own_word() {
-        for v in ["auto", "AUTO", " 2 ", "automatic"] {
-            assert!(asked_auto(v) && !asked_on(v), "{v:?} is auto");
+    fn paper_white_follows_the_setting_and_is_held_in_range() {
+        for (text, nits) in [("203", Some(203.0)), (" 40 ", Some(80.0)), ("1000", Some(500.0))] {
+            assert_eq!(parse_paper_white(text), nits, "{text:?}");
         }
-        for v in ["0", "off", "1", "on"] {
-            assert!(!asked_auto(v), "{v:?} is not auto");
+        for text in ["", "bright", "NaN", "inf"] {
+            assert_eq!(parse_paper_white(text), None, "{text:?}");
+        }
+        if std::env::var_os("BOGDY_HDR_PAPER_WHITE").is_some() || std::env::var_os("DARNER_HDR_PAPER_WHITE").is_some() {
+            return;
+        }
+        for (asked, nits) in [(Some(203.0), 203.0), (Some(1e9), 500.0), (Some(f32::NAN), 150.0), (None, 150.0)] {
+            ask_paper_white(asked);
+            assert_eq!(paper_white(), nits, "{asked:?}");
+            assert_eq!(scene_paper_white(), 150.0);
         }
     }
 }

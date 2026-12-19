@@ -31,10 +31,12 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use crate::drivercache;
+use crate::list::{WorkerSlot, pack_owner, unpack_owner};
 use super::Shader;
 use super::host::{GraphicsState, HostPipeline};
 
@@ -48,6 +50,8 @@ const TIER_DRAWN: u8 = 1;
 const TIER_NO_DEPTH_SHADOW: u8 = 2;
 /// Remaining non-depth-tested graphics pipelines (lighting, post-FX, UI, decals).
 const TIER_NO_DEPTH_OTHER: u8 = 3;
+/// Optional predictions are never counted as prior draws.
+const TIER_PREDICTED: u8 = 4;
 
 /// `BOGDY_PRELOAD_NO_DEPTH` policy for keeping non-async graphics pipelines
 /// resident in RAM during startup to eliminate mid-gameplay draw stalls.
@@ -124,7 +128,7 @@ fn preload_floor_for(mode: PreloadNoDepthMode, tier: u8) -> Option<u64> {
         (PreloadNoDepthMode::Drawn, TIER_DRAWN) => Some(PRELOAD_DRAWN_FLOOR_BYTES),
         (PreloadNoDepthMode::Drawn, _) => None,
         (PreloadNoDepthMode::Auto, TIER_DRAWN) => Some(PRELOAD_DRAWN_FLOOR_BYTES),
-        (PreloadNoDepthMode::Auto, TIER_NO_DEPTH_SHADOW) => Some(PRELOAD_UNSEEN_FLOOR_BYTES),
+        (PreloadNoDepthMode::Auto, TIER_NO_DEPTH_SHADOW | TIER_PREDICTED) => Some(PRELOAD_UNSEEN_FLOOR_BYTES),
         (PreloadNoDepthMode::Auto, _) => None,
         (PreloadNoDepthMode::All, TIER_DRAWN) => Some(PRELOAD_DRAWN_FLOOR_BYTES),
         (PreloadNoDepthMode::All, TIER_NO_DEPTH_SHADOW | TIER_NO_DEPTH_OTHER) => {
@@ -144,7 +148,7 @@ fn headroom_allows_preload(headroom: Option<(u64, u64)>, floor: u64) -> bool {
     }
 }
 
-// upstream's optional broader retention, with the same physical and commit
+// Tequila's optional broader retention, with the same physical and commit
 // safeguards as normal preloading. Quad variants are substantially more
 // expensive, so only the explicit "all" mode includes them.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -158,7 +162,7 @@ fn retention(raw: &str) -> Retention {
     }
 }
 
-// upstream v0.2.0's recovery band applies only to opt-in extra PSOs. Keep
+// Tequila v0.2.0's recovery band applies only to opt-in extra PSOs. Keep
 // the preview's 4 GiB default and never go below the drawn-pipeline floor.
 fn retention_floor(raw: Option<&str>) -> u64 {
     raw.and_then(|s| s.trim().parse::<u64>().ok())
@@ -203,31 +207,9 @@ impl RetentionChecks {
     }
 }
 
-/// The retention asked for: `BOGDY_KEEP_GRAPHICS_PIPELINES`, else on an AMD
-/// card the V2.2 test switch `BOGDY_KEEP_QUAD=all` (issue #170: the old
-/// engine's "keep every quad mask variant made") read as `all`.
-fn keep_graphics_raw(keep: Option<String>, keep_quad: Option<String>, amd: bool) -> Option<String> {
-    keep.or_else(|| {
-        keep_quad
-            .filter(|v| amd && v.trim().eq_ignore_ascii_case("all"))
-            .map(|_| "all".to_owned())
-    })
-}
-
 fn extra_retention(variant: bool) -> bool {
     static MODE: OnceLock<Retention> = OnceLock::new();
-    let mode = *MODE.get_or_init(|| {
-        let amd = crate::vendor::card_vendor() == Some(crate::vendor::AMD);
-        let raw = keep_graphics_raw(
-            std::env::var("BOGDY_KEEP_GRAPHICS_PIPELINES").ok(),
-            std::env::var("BOGDY_KEEP_QUAD").ok(),
-            amd,
-        );
-        if raw.is_some() && std::env::var_os("BOGDY_KEEP_GRAPHICS_PIPELINES").is_none() {
-            tracing::info!("pipelines: BOGDY_KEEP_QUAD=all (V2.2 test switch) keeps graphics pipelines and their quad mask variants made (BOGDY_KEEP_GRAPHICS_PIPELINES=all)");
-        }
-        retention(&raw.unwrap_or_default())
-    });
+    let mode = *MODE.get_or_init(|| retention(&std::env::var("BOGDY_KEEP_GRAPHICS_PIPELINES").unwrap_or_default()));
     if mode == Retention::Default || (variant && mode != Retention::All) {
         return false;
     }
@@ -379,12 +361,13 @@ pub(crate) struct Pending {
     shaders: Vec<Arc<Shader>>,
     pub(crate) graphics: Option<Arc<GraphicsState>>,
     queue_state: AtomicU8,
-    /// Startup preload tier ([`TIER_NONE`]..=[`TIER_NO_DEPTH_OTHER`]).
+    owner: AtomicU64,
+    /// Startup preload tier ([`TIER_NONE`]..=[`TIER_PREDICTED`]).
     preload_tier: AtomicU8,
     made: OnceLock<Option<HostPipeline>>,
-    /// V2.2: how it was made (`super::blobs::Made` in the top byte) and the
-    /// microseconds in the driver's creation call (the rest), 0 if unknown.
-    how: AtomicU64,
+    // Published only after ready has accounted for first use. A preloaded
+    // pipeline can be peeked before its first draw without consuming it.
+    drawn: super::Published<HostPipeline>,
     /// What identifies it across runs (shader containers and state).
     key: String,
     /// The frame a draw or dispatch first asked for it in ([`first_ask`]).
@@ -393,6 +376,9 @@ pub(crate) struct Pending {
     /// ([`Pending::make`]): the title's creation of it queues it no more
     /// ([`queue`]), the first draw or dispatch with it does.
     warmed: AtomicBool,
+    /// A world wait expired. Further requests share the frame budget and
+    /// leave this compile with the workers.
+    slow: AtomicBool,
     /// Draws and dispatches dropped while it was being made: how many, the
     /// first and the last frame ([`note_dropped`]).
     #[cfg(feature = "diagnostics")]
@@ -438,12 +424,14 @@ impl Pending {
             shaders,
             graphics,
             queue_state: AtomicU8::new(NOT_QUEUED),
+            owner: AtomicU64::new(0),
             preload_tier: AtomicU8::new(tier),
             made: OnceLock::new(),
-            how: AtomicU64::new(0),
+            drawn: Default::default(),
             key,
             asked: AtomicU64::new(u64::MAX),
             warmed: AtomicBool::new(false),
+            slow: AtomicBool::new(false),
             #[cfg(feature = "diagnostics")]
             dropped: Mutex::new(None),
             #[cfg(feature = "diagnostics")]
@@ -460,12 +448,14 @@ impl Pending {
             shaders: base.shaders.clone(),
             graphics: None,
             queue_state: AtomicU8::new(NOT_QUEUED),
+            owner: AtomicU64::new(0),
             preload_tier: AtomicU8::new(TIER_NONE),
             made: OnceLock::new(),
-            how: AtomicU64::new(0),
+            drawn: Default::default(),
             key: quad_key(&base.key),
             asked: AtomicU64::new(u64::MAX),
             warmed: AtomicBool::new(false),
+            slow: AtomicBool::new(false),
             #[cfg(feature = "diagnostics")]
             dropped: Mutex::new(None),
             #[cfg(feature = "diagnostics")]
@@ -489,6 +479,12 @@ impl Pending {
             return false;
         }
         let tier = self.preload_tier();
+        if tier == TIER_PREDICTED {
+            // Recheck at execution: live creation and replay can run far
+            // ahead of the workers. Never spend the streaming reserve.
+            return prediction_room(avail_memory_headroom(), crate::cardmem::fresh_figures())
+                && preload_allowed_for(tier);
+        }
         (tier != TIER_NONE && preload_allowed_for(tier))
             || (self.asked.load(Ordering::Relaxed) == u64::MAX && extra_retention(self.base.is_some()))
     }
@@ -520,8 +516,7 @@ impl Pending {
         if self.made.get().is_some() {
             return;
         }
-        let _ = super::blobs::take_last_how();
-        let host = || match &self.base {
+        let build = || match &self.base {
             _ if self.shaders.iter().any(|shader| left_out_on_amd(&shader.hash)) => {
                 tracing::info!(pipeline = %self.key, "skipping AMD glass prepass (BOGDY_AMD_GLASS_PREPASS=1 forces compilation)");
                 None
@@ -537,6 +532,14 @@ impl Pending {
                 made
             }
         };
+        // Scope both the normal description and the lost-warm-release fallback.
+        let host = || {
+            if super::pso_observer().is_some() {
+                super::host::compiler_guard::with_request(self.key(), startup_active(), &self.asked, build)
+            } else {
+                build()
+            }
+        };
         // A graphics pipeline nothing has asked for is made only for its
         // blob (released below), so not at all when its blob is there
         // already (`super::blobs::unless_on_disk` or `super::manifest`): at a
@@ -547,12 +550,17 @@ impl Pending {
         // loaded from disk blobs into RAM at startup, eliminating multi-second
         // mid-gameplay draw-thread stalls.
         let keep_preload = self.should_preload_keep();
+        // Lazy mode has no obligation to populate a blob for a prediction
+        // refused under pressure. A concurrent draw still wins under QUEUE.
+        if !keep_preload && self.preload_tier() == TIER_PREDICTED && lazy_pipelines()
+            && self.release_unasked(false)
+        {
+            PREDICTIONS_SKIPPED.fetch_add(1, Ordering::Relaxed);
+            notify_done();
+            return;
+        }
         let is_compute = self.computes();
-        // PREPARE's warm-up pass ([`prepare`]) creates every one from its blob.
-        let warming = !PREPARE_WARMUP.load(Ordering::Relaxed)
-            && !is_compute
-            && !keep_preload
-            && self.asked.load(Ordering::Relaxed) == u64::MAX;
+        let warming = !is_compute && !keep_preload && self.asked.load(Ordering::Relaxed) == u64::MAX;
         #[cfg(feature = "diagnostics")]
         self.evidence.record_make(is_compute, keep_preload, warming, self.first_request_frame().is_some());
         let expected = if warming { super::manifest::expected(&self.key) } else { None };
@@ -631,8 +639,9 @@ impl Pending {
                 &KEPT_FOR_DRAWS
             };
             kept.fetch_add(u64::from(made.is_some()), Ordering::Relaxed);
-            let (how, us) = super::blobs::take_last_how();
-            self.how.store(pack_how(how, us), Ordering::Relaxed);
+            if self.drawn.enabled && let Some(pipeline) = &made {
+                index_pipeline_name(&pipeline.name);
+            }
             let _ = self.made.set(made);
             // Full fence before reading `DONE_WAITERS` in `notify_done` so a waiter
             // that increments `DONE_WAITERS` before re-checking `self.made.get()`
@@ -640,13 +649,7 @@ impl Pending {
             std::sync::atomic::fence(Ordering::SeqCst);
         } else {
             RELEASED.fetch_add(1, Ordering::Relaxed);
-            // On an Intel card under Windows the pipeline nobody took goes once
-            // the running submissions have finished (larp 1.4).
-            if crate::intel::is_windows() {
-                crate::host::retire(made);
-            } else {
-                drop(made);
-            }
+            drop(made);
         }
         notify_done();
         // After release, a fresh request can already be recording drops
@@ -717,28 +720,36 @@ impl Pending {
         matches!(self.shaders.as_slice(), [only] if only.stage == "compute")
     }
 
+    fn culls(&self) -> bool {
+        self.shaders.iter().any(|shader| shader.cull)
+    }
+
     /// Releases a passed-over warming pipeline if no draw asked for it
     /// meanwhile; returns `true` when released.
     fn release_if_unasked(&self) -> bool {
+        self.release_unasked(true)
+    }
+
+    fn release_unasked(&self, warmed: bool) -> bool {
         let _queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
         let asked = self.asked.load(Ordering::Relaxed) != u64::MAX;
         if !asked {
             #[cfg(feature = "diagnostics")]
             self.evidence.make_kind.store(DropEvidence::UNDECIDED, Ordering::Relaxed);
-            self.warmed.store(true, Ordering::Relaxed);
+            self.warmed.store(warmed, Ordering::Relaxed);
             self.queue_state.store(NOT_QUEUED, Ordering::Relaxed);
         }
         !asked
     }
 
-    /// What the host driver compiles for it, one key per shader ([`Queue::pop`]):
+    /// What the host driver compiles for it, one key per shader ([`Queue::pop_any`]):
     /// the shared container (never freed), and the low bit for a quad mask
     /// variant's pixel stage, which is a program of its own.
     fn stage_keys(&self) -> impl Iterator<Item = (usize, &AtomicU8)> + '_ {
         let quad = self.base.is_some();
         self.shaders.iter().map(move |s| {
             let key = Arc::as_ptr(s) as usize | usize::from(quad && s.stage == "pixel");
-            (key, &s.compile_started)
+            (key, &s.compile_started.bits)
         })
     }
 
@@ -955,12 +966,24 @@ pub(crate) fn waiting() -> u64 {
 /// Non-blocking peek: returns the host pipeline only if already compiled,
 /// without queuing, waiting, or advancing drop/quad tracking.
 pub(crate) fn peek(p: &Arc<Pending>) -> Option<&HostPipeline> {
-    p.made.get().and_then(Option::as_ref)
+    p.drawn.get().or_else(|| p.made.get()).and_then(Option::as_ref)
 }
 
 /// The host pipeline if it is made (or is made within the frame's budget);
 /// queues it on first use.
+#[inline(always)]
 pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
+    if let Some(made) = p.drawn.get() {
+        return made.as_ref();
+    }
+    let made = first_ready(p)?;
+    // SAFETY: only shared() enables this shortcut. SHARED keeps the Arc
+    // permanently and only retained, terminal results enter made.
+    unsafe { p.drawn.publish(made) };
+    made.as_ref()
+}
+
+fn first_ready(p: &Arc<Pending>) -> Option<&Option<HostPipeline>> {
     if let Some(made) = p.made.get() {
         if p.asked.load(Ordering::Relaxed) == u64::MAX {
             let frame = crate::frame::current();
@@ -974,7 +997,7 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
                 }
             }
         }
-        return made.as_ref();
+        return Some(made);
     }
     let frame = crate::frame::current();
     if p.asked.load(Ordering::Relaxed) == u64::MAX
@@ -991,22 +1014,7 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         }
     }
     start(p, REQUESTED);
-    if p.shaders.iter().any(|shader| shader.cull) {
-        wait_for(p, frame);
-    } else if waits_for_all() {
-        // Non-lasting quad mask variants seamlessly fall back to their base
-        // pipeline (`draw::State::quad_pipeline`) while workers finish building
-        // them (#1640), eliminating multi-second title-thread stalls.
-        let skip_quad = p.base.is_some() && !p.lasting() && !quad_variant_waits();
-        if !skip_quad && (!p.is_async_geometry() || wait_all_graphics()) {
-            wait_for(p, frame);
-        }
-    } else {
-        wait(p, frame);
-        if p.made.get().is_none() && p.lasting() && p.asked.load(Ordering::Relaxed) == frame {
-            wait_lasting(p, frame);
-        }
-    }
+    wait_until_ready(p, frame);
     let result = p.made.get();
     #[cfg(feature = "replay")]
     if result.is_none() && crate::capture::folder().is_some() {
@@ -1024,7 +1032,28 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
             );
         }
     }
-    result?.as_ref()
+    result
+}
+
+fn wait_until_ready(p: &Arc<Pending>, frame: u64) {
+    if p.culls() {
+        wait_for(p, frame);
+    } else if p.slow.load(Ordering::Relaxed) {
+        wait(p, frame);
+    } else if waits_for_all() {
+        // Non-lasting quad mask variants seamlessly fall back to their base
+        // pipeline (`draw::State::quad_pipeline`) while workers finish building
+        // them (#1640), eliminating multi-second title-thread stalls.
+        let skip_quad = p.base.is_some() && !p.lasting() && !quad_variant_waits();
+        if !skip_quad && (!p.is_async_geometry() || wait_all_graphics()) {
+            wait_for(p, frame);
+        }
+    } else {
+        wait(p, frame);
+        if p.made.get().is_none() && p.lasting() && p.asked.load(Ordering::Relaxed) == frame {
+            wait_lasting(p, frame);
+        }
+    }
 }
 
 /// `BOGDY_WAIT_PIPELINES=1` forces synchronous waits even on depth-tested world
@@ -1048,9 +1077,8 @@ fn quad_variant_waits() -> bool {
     })
 }
 
-/// Whether a draw or dispatch whose pipeline is being made waits for it,
-/// however long that takes: nothing is dropped for a pipeline that is
-/// being made. On where the title's watchdog can be fed
+/// Whether a draw or dispatch waits beyond the frame's budget, up to
+/// the in-world stall limit. On where the title's watchdog can be fed
 /// ([`feed_watchdog_at`]: this build of the title); otherwise the frame's
 /// budget ([`wait`]) and the waits past it ([`wait_lasting`]).
 ///
@@ -1068,8 +1096,7 @@ fn waits_for_all() -> bool {
         let on = HEARTBEAT.load(Ordering::Relaxed) != 0;
         tracing::info!(
             on,
-            "pipelines: draws and dispatches wait for every pipeline being made, however long (where the title's \
-             watchdog is fed)"
+            "pipelines: extended draw and dispatch waits where the title's watchdog is fed"
         );
         on
     })
@@ -1132,46 +1159,9 @@ fn made_so_far() -> u64 {
 /// "host pipelines: all made" line).
 static SHORT: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 
-/// VIctory Bogdy V2.2: [`Pending::how`]'s packing (kind in the top byte).
-fn pack_how(how: super::blobs::Made, us: u64) -> u64 {
-    ((how as u64) << 56) | us.min((1 << 56) - 1)
-}
-
-fn unpack_how(v: u64) -> (super::blobs::Made, u64) {
-    (super::blobs::Made::from_u8((v >> 56) as u8), v & ((1 << 56) - 1))
-}
-
-/// In-play waits of title threads (after the start's queue drained), split
-/// by how the pipeline waited for was made: from its blob (count, µs in the
-/// driver's call), compiled (count, µs), and not known.
-static IN_PLAY_SPLIT: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
-
-/// Notes one in-play wait for `p` ([`IN_PLAY_SPLIT`]); returns its kind's name.
-fn note_in_play_wait(p: &Pending) -> &'static str {
-    let (how, us) = unpack_how(p.how.load(Ordering::Relaxed));
-    let (n, t, name) = match how {
-        super::blobs::Made::FromBlob => (0, Some(1), "from_blob"),
-        super::blobs::Made::Compiled => (2, Some(3), "compiled"),
-        super::blobs::Made::Unknown => (4, None, "unknown"),
-    };
-    if made_in_play().is_some() {
-        IN_PLAY_SPLIT[n].fetch_add(1, Ordering::Relaxed);
-        if let Some(t) = t {
-            IN_PLAY_SPLIT[t].fetch_add(us, Ordering::Relaxed);
-        }
-    }
-    name
-}
-
-/// The in-play waits so far: `(from blob, its ms, compiled, its ms, unknown)`.
-pub(crate) fn in_play_split() -> (u64, f64, u64, f64, u64) {
-    let r = |i: usize| IN_PLAY_SPLIT[i].load(Ordering::Relaxed);
-    (r(0), r(1) as f64 / 1e3, r(2), r(3) as f64 / 1e3, r(4))
-}
-
-/// Waits for `p` until it is made: on this thread if no worker has taken
-/// it, else until the worker is done. The watchdog is fed meanwhile
-/// ([`feeder`]).
+/// Waits for `p` with the watchdog fed ([`feeder`]). While the adaptive
+/// cache trimmer is still cold, leave in-world compiles on workers: a driver call on
+/// this thread cannot be interrupted when the wait expires.
 ///
 /// A compute pipeline is made here too, not put at the front of the queue
 /// for a worker: in one cold run a thread that waited hid the title's next
@@ -1204,31 +1194,16 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
         }
     }
     let started = Instant::now();
-    let made_here_flag = claim(p);
+    let startup = recovering_preloads();
+    let made_here_flag = (startup || !drivercache::adaptive() || drivercache::warm_mapped()) && claim(p);
     if made_here_flag {
         let _noted = crate::stall::doing(crate::stall::Doing::PipelineMake, frame);
         make_here(p);
     } else if p.made.get().is_none() {
         let _noted = crate::stall::doing(crate::stall::Doing::PipelineWait, frame);
-        let _waiter = DoneWaiter::enter();
-        let (lock, done) = &DONE;
-        let mut held = lock.lock().unwrap_or_else(|e| e.into_inner());
-        let mut said = Duration::from_secs(60);
-        while p.made.get().is_none() {
-            held = done.wait_timeout(held, Duration::from_secs(1)).unwrap_or_else(|e| e.into_inner()).0;
-            if started.elapsed() >= said {
-                said *= 2;
-                tracing::warn!(
-                    s = started.elapsed().as_secs(),
-                    being_made = waiting(),
-                    shaders = ?p.shaders,
-                    "pipeline: a draw or dispatch is still waiting for it"
-                );
-            }
-        }
+        wait_for_worker(p, frame, started, worker_wait_limit(p, startup));
     }
     let waited = started.elapsed();
-    let made_from = note_in_play_wait(p);
     crate::host::note_hitch_us(crate::host::HITCH_PSO_WAIT, waited.as_micros() as u64);
     if waited >= Duration::from_millis(50) {
         let kind = if p.computes() {
@@ -1251,10 +1226,13 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
             kind,
             rts,
             made_here = made_here_flag,
-            made_from,
             frame,
             being_made = waiting(),
             shaders = ?p.shaders,
+            key = %p.key(),
+            prior_draw = prior_draws().contains(p.key()),
+            tier = p.preload_tier(),
+            warmed = p.warmed.load(Ordering::Relaxed),
             "pipeline: stall on draw/dispatch"
         );
     }
@@ -1270,6 +1248,78 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
     }
 }
 
+fn process_memory_mb() -> (usize, usize) {
+    use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let mut c = PROCESS_MEMORY_COUNTERS_EX {
+        cb: size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: the extended counters start with the base structure, and
+    // the byte count covers the entire writable buffer.
+    unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), (&raw mut c).cast(), c.cb) };
+    (c.WorkingSetSize >> 20, c.PrivateUsage >> 20)
+}
+
+const FIRST_WARNING: Duration = Duration::from_secs(5);
+
+fn warning_due(elapsed: Duration, next: &mut Duration) -> bool {
+    if elapsed < *next {
+        return false;
+    }
+    *next *= 2;
+    true
+}
+
+fn worker_wait_limit(p: &Pending, startup: bool) -> Option<Duration> {
+    // Missing a cull leaves indirect draws reading another frame's counts.
+    if startup || p.culls() {
+        return None;
+    }
+    Some(Duration::from_secs(if p.lasting() { 10 } else { 4 }))
+}
+
+fn wait_for_worker(p: &Pending, frame: u64, started: Instant, limit: Option<Duration>) {
+    let _waiter = DoneWaiter::enter();
+    let (lock, done) = &DONE;
+    let mut said = FIRST_WARNING;
+    while p.made.get().is_none() {
+        let elapsed = started.elapsed();
+        if elapsed >= Duration::from_secs(1) {
+            drivercache::long_wait();
+        }
+        if warning_due(elapsed, &mut said) {
+            let (working_set_mb, private_mb) = process_memory_mb();
+            tracing::warn!(
+                s = elapsed.as_secs(), key = %p.key(), frame, working_set_mb, private_mb,
+                mapped_mb = drivercache::last_mapped_mb(), being_made = waiting(), shaders = ?p.shaders,
+                "pipeline: a draw or dispatch is still waiting for it"
+            );
+        }
+        if limit.is_some_and(|max| elapsed >= max) {
+            if p.made.get().is_none() && !p.slow.swap(true, Ordering::Relaxed) {
+                tracing::warn!(
+                    key = %p.key(), frame, s = elapsed.as_secs(), lasting = p.lasting(),
+                    "pipeline: world wait expired, dropping work until ready; hair or lighting may stay incorrect"
+                );
+            }
+            break;
+        }
+        boost_pipeline_owner(p);
+        // Keep diagnostics and priority donation outside the completion
+        // lock. Recheck publication under it before going to sleep.
+        let held = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if p.made.get().is_some() || (limit.is_some() && p.slow.load(Ordering::Relaxed)) {
+            break;
+        }
+        let mut delay = Duration::from_secs(1);
+        if let Some(max) = limit {
+            delay = delay.min(max.saturating_sub(started.elapsed()));
+        }
+        drop(done.wait_timeout(held, delay).unwrap_or_else(|e| e.into_inner()));
+    }
+}
+
 /// Ends the episode if no wait is under way and the last ended a second
 /// ago or more: said in a line if it took a second or more.
 fn end_episode() {
@@ -1281,13 +1331,7 @@ fn end_episode() {
     }
     let took = ended.duration_since(e.began);
     if took >= Duration::from_secs(1) {
-        let (blob_n, blob_ms, compiled_n, compiled_ms, unknown_n) = in_play_split();
         tracing::debug!(
-            in_play_from_blob = blob_n,
-            in_play_from_blob_ms = format_args!("{blob_ms:.1}"),
-            in_play_compiled = compiled_n,
-            in_play_compiled_ms = format_args!("{compiled_ms:.1}"),
-            in_play_unknown = unknown_n,
             frames_begun_meanwhile = crate::frame::current().saturating_sub(e.frame),
             first_frame = e.frame,
             s = format_args!("{:.1}", took.as_secs_f64()),
@@ -1355,11 +1399,15 @@ fn feeder() {
             let mut fed = false;
             loop {
                 std::thread::sleep(Duration::from_millis(500));
+                if !recovering_preloads() && HERE_STARTS.has_long_compile(Instant::now()) {
+                    drivercache::long_wait();
+                }
                 let at = HEARTBEAT.load(Ordering::Relaxed);
                 if at != 0
                     && (WAITING.load(Ordering::Relaxed) != 0
                         || IN_WAIT.load(Ordering::Relaxed) != 0
                         || AT_PHASES.load(Ordering::Relaxed)
+                        || WARMING_CACHE.load(Ordering::Relaxed)
                         || feeds_always())
                 {
                     // SAFETY: the heartbeat of this build of the title
@@ -1435,7 +1483,7 @@ fn bump(p: &Arc<Pending>) {
 ///   past the frame's wait ([`wait_lasting`]).
 ///
 /// Takes `p` from the queue for the calling thread to make, if it is queued
-/// and no worker has taken it ([`Queue::pop`] passes it over then); whether
+/// and no worker has taken it ([`Queue::pop_any`] passes it over then); whether
 /// it did.
 fn claim(p: &Pending) -> bool {
     let _queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
@@ -1447,13 +1495,48 @@ fn claim(p: &Pending) -> bool {
     true
 }
 
+// Several title threads can compile concurrently. Track their starts
+// separately so consecutive short compiles cannot add up to a long wait.
+#[derive(Default)]
+struct CompileStarts(Mutex<Vec<Instant>>);
+
+impl CompileStarts {
+    fn begin(&self, start: Instant) -> impl Drop + '_ {
+        struct Active<'a> {
+            starts: &'a Mutex<Vec<Instant>>,
+            start: Instant,
+        }
+        impl Drop for Active<'_> {
+            fn drop(&mut self) {
+                let mut starts = self.starts.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(index) = starts.iter().position(|&start| start == self.start) {
+                    starts.swap_remove(index);
+                }
+            }
+        }
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).push(start);
+        Active { starts: &self.0, start }
+    }
+
+    fn has_long_compile(&self, now: Instant) -> bool {
+        // Never block the watchdog on a descheduled title thread.
+        self.0.try_lock().is_ok_and(|starts| {
+            starts.iter().any(|&start| now.saturating_duration_since(start) >= Duration::from_secs(1))
+        })
+    }
+}
+
+static HERE_STARTS: CompileStarts = CompileStarts(Mutex::new(Vec::new()));
+
 /// Makes `p` on this thread ([`claim`]ed): counted as a worker counts it,
 /// and the last one made says the queue ran out as a worker would (in one run
 /// title threads made the last ones of world entry, and the "all
 /// made" line after it never came).
 fn make_here(p: &Pending) {
     HERE_NOW.fetch_add(1, Ordering::Relaxed);
+    let active = drivercache::adaptive().then(|| HERE_STARTS.begin(Instant::now()));
     p.make_caught();
+    drop(active);
     HERE_NOW.fetch_sub(1, Ordering::Relaxed);
     MADE_HERE.fetch_add(1, Ordering::Relaxed);
     finished();
@@ -1522,7 +1605,8 @@ fn wait_lasting(p: &Arc<Pending>, frame: u64) {
         bump(p);
         until_made(p, left);
     }
-    let waited = started.elapsed().min(left);
+    let elapsed = started.elapsed();
+    let waited = account_budget_wait(elapsed, left, crate::host::note_hitch_us);
     {
         let mut spent = SPENT.lock().unwrap_or_else(|e| e.into_inner());
         if spent.frame == frame {
@@ -1553,6 +1637,13 @@ fn wait_lasting(p: &Arc<Pending>, frame: u64) {
 static KEPT: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 static KEPT_MS: AtomicU64 = AtomicU64::new(0);
 
+// A synchronous make or a late wake can exceed the reservation. Report
+// the entire stall once, but charge at most the time reserved for it.
+fn account_budget_wait(elapsed: Duration, left: Duration, note: impl FnOnce(usize, u64)) -> Duration {
+    note(crate::host::HITCH_PSO_WAIT, elapsed.as_micros() as u64);
+    elapsed.min(left)
+}
+
 /// Waits until `p` is made or `left` has passed.
 fn until_made(p: &Pending, left: Duration) {
     if p.made.get().is_some() {
@@ -1582,26 +1673,54 @@ fn quad_key(key: &str) -> String {
 static SHARED: Mutex<Option<HashMap<String, Arc<Pending>>>> = Mutex::new(None);
 
 /// The one pipeline with `p`'s key.
-pub(crate) fn shared(p: Pending) -> Arc<Pending> {
+pub(crate) fn shared(mut p: Pending) -> Arc<Pending> {
     let mut shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
-    shared.get_or_insert_with(HashMap::new).entry(p.key.clone()).or_insert_with(|| Arc::new(p)).clone()
+    shared.get_or_insert_with(HashMap::new).entry(p.key.clone()).or_insert_with(|| {
+        p.drawn = super::Published::new(super::hot_flags_cache());
+        Arc::new(p)
+    }).clone()
+}
+
+/// A weak entry pins the allocation identity without retaining any PSO.
+/// Only retained pipelines enter the index, before made becomes visible.
+static PIPELINE_NAMES: Mutex<Option<HashMap<u64, std::sync::Weak<str>>>> = Mutex::new(None);
+
+fn index_pipeline_name(name: &Arc<str>) {
+    let mut names = PIPELINE_NAMES.lock().unwrap_or_else(|e| e.into_inner());
+    names.get_or_insert_with(HashMap::new).insert(super::pipeline_id(name), Arc::downgrade(name));
+}
+
+/// Diagnostic lookup only. Never block a crash report behind a compiler.
+pub(super) fn pipeline_name(id: u64) -> Option<Arc<str>> {
+    PIPELINE_NAMES.try_lock().ok()?.as_ref()?.get(&id)?.upgrade()
 }
 
 /// Hands `p` to the workers unless it is queued or made, or one of its
 /// shaders is skipped (`BOGDY_SKIP_PIPELINES`).
-fn queue(p: &Arc<Pending>) {
-    // One made and released already has its blob: its first draw makes it.
-    if p.warmed.load(Ordering::Relaxed) {
-        return;
+fn queue(p: &Arc<Pending>) -> bool {
+    let observer = super::pso_observer();
+    if !admit_preload(p, startup_active() && observer.is_some(), |key| {
+        observer.is_some_and(|observer| (observer.defer)(key))
+    }) {
+        return false;
     }
-    if super::skipped_shader(&p.shaders).is_none() && !p.shaders.is_empty() {
-        start(p, QUEUED);
+    start(p, QUEUED);
+    true
+}
+
+// Both creation and replay come through here, including each quad separately.
+// A draw always calls start(REQUESTED) independently, even during this check.
+fn admit_preload(p: &Pending, startup: bool, defer: impl FnOnce(u128) -> bool) -> bool {
+    if p.warmed.load(Ordering::Relaxed) || p.shaders.is_empty() || super::skipped_shader(&p.shaders).is_some() {
+        return false;
     }
+    !(startup && p.asked.load(Ordering::Relaxed) == u64::MAX
+        && u128::from_str_radix(p.key(), 16).is_ok_and(defer))
 }
 
 /// Lazy mode skips replay of the full creation list. Still prepare the
 /// pipelines a cutscene cannot afford to wait on during its first shots.
-fn lazy_pipelines() -> bool {
+pub(super) fn lazy_pipelines() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         std::env::var("BOGDY_LAZY_PIPELINES")
@@ -1622,8 +1741,120 @@ fn prior_quads() -> &'static HashSet<String> {
     QUADS.get_or_init(super::created::quads)
 }
 
+// Whiskey v0.1.1 (@frizzynero) identified these exact stage pairs and
+// the 8755... mesh. The other mesh blocked a local first draw at zero RTs.
+// A material using the same mesh is a different candidate.
+fn cut_pair(a: (&str, &str), b: (&str, &str)) -> bool {
+    let (first, pixel) = match (a, b) {
+        (stage, ("pixel", ps)) | (("pixel", ps), stage) => (stage, ps),
+        _ => return false,
+    };
+    matches!((first, pixel),
+        // Three open-world first-use stalls (625-1286 ms). Ten recorded
+        // state combinations. Use the exact pair, never all materials of a mesh.
+        (("mesh", "d04087a4bd8de86b"), "31d101adb46262b6") |
+        (("mesh", "70c4f59493d78540"), "3212e1d185104746") |
+        (("mesh", "d04087a4bd8de86b"), "d5ac07c00db5790d") |
+        // First visits to the full-coverage UHD shop and following scene.
+        (("mesh", "674e860f9713b8ce"), "fb93cb23cbe58dc0") |
+        (("mesh", "c0b56ee903fc6dfb"), "87649fe3f22a8ade") |
+        (("mesh", "235e56869c1ea883"), "62f761fb777fc811") |
+        (("mesh", "437f1c94d0cac7d3"), "fc1cab9b70dd327a") |
+        (("mesh", "5fa075058694eb75"), "de9dbcece5957319") |
+        (("mesh", "190b97af9168d89f"), "498ee7c94137af1e") |
+        (("vertex", "0260409b066ffdbe"), "cf9264a021fd83a4") |
+        (("vertex", "0260409b066ffdbe"), "4144eaa5e864f64c") |
+        (("mesh", "49c2ee5f1a758bf0"), "726bf0324e615ffd") |
+        (("vertex", "dfafaf385b2f94e8"), "3fcf2e878b000017") |
+        (("mesh", "f967ec7ce0b9a469"), "7e32d16aaae63999") |
+        (("mesh", "afa8b72f7a6e0236"), "5a85914b4dbf77fa") |
+        (("vertex", "6afab03d484fdba3"), "397891dd39597b0b") |
+        (("mesh", "51143b3b48a006c2"), "5a85914b4dbf77fa") |
+        (("vertex", "f9d0d11bffca1372"), "84115dd138edbac6")
+    )
+}
+
+/// Leave room for the observed mesh even when many material states are
+/// listed first. Apply the same limits before resolving and at admission.
+fn cut_limit<'a>(
+    mut stages: impl Iterator<Item = (&'a str, &'a str)>,
+    zero_targets: impl Fn() -> bool,
+) -> usize {
+    match (stages.next(), stages.next(), stages.next()) {
+        (Some(("mesh", "308fb94acd6bff45")), None, None) if zero_targets() => CUT_LIMIT,
+        (Some(("mesh", "87558b78c7580ac2")), None, None) if zero_targets() => CUT_LIMIT - 8,
+        (Some(a), Some(b), None) if cut_pair(a, b) => CUT_LIMIT - 8,
+        _ => 0,
+    }
+}
+
+// Keep the two experiments independent and opt-in. The old drawn-only,
+// off and explicit broad modes retain their existing semantics.
+#[derive(Clone, Copy, Default)]
+struct Predictions {
+    cuts: bool,
+    siblings: bool,
+}
+
+fn predictions() -> Predictions {
+    static PLAN: OnceLock<Predictions> = OnceLock::new();
+    *PLAN.get_or_init(|| {
+        let enabled = |name| std::env::var_os(name).is_some_and(|v| v == "1");
+        let cuts = enabled("BOGDY_CUT_PSO_PRELOAD");
+        let siblings = enabled("BOGDY_WARM_SIBLINGS");
+        if (cuts || siblings) && preload_no_depth_mode() == PreloadNoDepthMode::Auto {
+            Predictions { cuts, siblings }
+        } else {
+            Predictions::default()
+        }
+    })
+}
+
+// Per process, base PSOs only. Avoid the much broader 1,536-sibling
+// working set and never manufacture quad history from a prediction.
+const CUT_LIMIT: usize = 64;
+const SIBLING_LIMIT: usize = 128;
+static CUTS: AtomicUsize = AtomicUsize::new(0);
+static PREDICTIONS_SKIPPED: AtomicU64 = AtomicU64::new(0);
+
+fn prediction_room(memory: Option<(u64, u64)>, card: Option<crate::cardmem::Figures>) -> bool {
+    memory.is_some_and(|(commit, ram)| commit.min(ram) >= PRELOAD_UNSEEN_FLOOR_BYTES)
+        && card.is_some_and(|f| f.target().saturating_sub(f.used) >= f.reserve())
+}
+
+fn mark_prediction(p: &Pending, lazy: bool, cuts: bool, sibling: bool, count: &AtomicUsize) {
+    if p.computes() || p.base.is_some() {
+        return;
+    }
+    let tier = p.preload_tier();
+    if tier == TIER_DRAWN || tier == TIER_PREDICTED || (!lazy && tier == TIER_NO_DEPTH_SHADOW) {
+        return;
+    }
+    let limit = if cuts {
+        cut_limit(
+            p.shaders.iter().map(|s| (s.stage, s.hash.as_str())),
+            || p.graphics.as_ref().is_none_or(|g| g.targets.NumRenderTargets == 0),
+        )
+    } else {
+        0
+    };
+    if limit != 0 {
+        // The list reader and the title may race to admit the same key.
+        if count.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| (n < limit).then_some(n + 1)).is_err() {
+            return;
+        }
+    } else if !sibling || !matches!(tier, TIER_NONE | TIER_NO_DEPTH_OTHER) {
+        return;
+    }
+    if p.preload_tier.compare_exchange(tier, TIER_PREDICTED, Ordering::Relaxed, Ordering::Relaxed).is_err()
+        && limit != 0
+    {
+        count.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 fn preload_on_creation(lazy: bool, compute: bool, tier: u8) -> bool {
-    !lazy || compute || tier == TIER_DRAWN
+    !lazy || compute || matches!(tier, TIER_DRAWN | TIER_PREDICTED)
 }
 
 /// Compute dispatches are synchronous. Deferring them to their first
@@ -1633,23 +1864,29 @@ fn preload_on_creation(lazy: bool, compute: bool, tier: u8) -> bool {
 pub(crate) fn created(p: Pending) -> Arc<Pending> {
     static START: std::sync::Once = std::sync::Once::new();
     let lazy = lazy_pipelines();
+    let plan = predictions();
     START.call_once(|| {
+        // Listing can finish jobs before the progress thread even starts.
+        let baseline = ProgressCounts::sample();
         let replay_drawn = lazy
             && std::env::var_os("BOGDY_LAZY_DRAWN_REPLAY").is_some_and(|v| v == "1")
             && preload_floor_for(preload_no_depth_mode(), TIER_DRAWN).is_some()
             && (!prior_draws().is_empty() || !prior_quads().is_empty());
-        if lazy && !replay_drawn {
+        let predict_list = plan.cuts || (plan.siblings && !prior_draws().is_empty());
+        if lazy && !replay_drawn && !predict_list {
             set_worker_phase(&HOLD, true);
             tracing::info!(drawn = prior_draws().len(), "pipelines: selective startup for lazy compilation");
-            progress();
+            progress(baseline);
         } else {
-            listed(lazy);
+            listed(lazy, replay_drawn, plan, baseline);
         }
     });
     CREATED[usize::from(p.computes())].fetch_add(1, Ordering::Relaxed);
     let p = shared(p);
     if !p.computes() && prior_draws().contains(p.key()) {
         p.mark_preload_drawn();
+    } else if plan.cuts {
+        mark_prediction(&p, lazy, true, false, &CUTS);
     }
     if preload_on_creation(lazy, p.computes(), p.preload_tier()) {
         queue(&p);
@@ -1664,7 +1901,7 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
 
 /// Quad history names the recorded stages. A shared shader keeps the stage
 /// it was first resolved under, which can differ from this record's stage.
-/// Reuse the completed key only for identical inputs (mlmarcus, upstream #2905).
+/// Reuse the completed key only for identical inputs (mlmarcus, LarpCity #2905).
 fn listed_quad_key<'a>(recorded: &[(&str, String)], p: &'a Pending) -> Cow<'a, str> {
     let names = recorded.iter().map(|(stage, hash)| (*stage, hash.as_str()));
     if names.clone().eq(p.shaders.iter().map(|s| (s.stage, s.hash.as_str()))) {
@@ -1679,6 +1916,36 @@ fn listed_quad_key<'a>(recorded: &[(&str, String)], p: &'a Pending) -> Cow<'a, s
 fn drawn_history(key: &str, drawn: &HashSet<String>, quads: &HashSet<String>) -> (bool, bool) {
     let variant = quads.contains(key) || drawn.contains(&quad_key(key));
     (variant || drawn.contains(key), variant)
+}
+
+/// Select by recorded stage names and original state before resolving any
+/// containers. Exact history never consumes the optional prediction budget.
+fn select_lazy(
+    list: &mut Vec<super::created::Listed>,
+    history: Option<(&HashSet<String>, &HashSet<String>)>,
+    siblings: &HashSet<String>,
+    predict_cuts: bool,
+) {
+    let mut cuts = 0;
+    list.retain(|record| {
+        if record.shaders.is_empty() || matches!(record.shaders.as_slice(), [only] if only.0 == "compute") {
+            return false;
+        }
+        if history.is_some() || !siblings.is_empty() {
+            let key = record.key();
+            if siblings.contains(&key) || history.is_some_and(|(drawn, quads)| drawn_history(&key, drawn, quads).0) {
+                return true;
+            }
+        }
+        if predict_cuts && cuts < cut_limit(
+            record.shaders.iter().map(|(stage, hash)| (*stage, hash.as_str())),
+            || record.graphics().is_none_or(|g| g.targets.NumRenderTargets == 0),
+        ) {
+            cuts += 1;
+            return true;
+        }
+        false
+    });
 }
 
 /// Queues the pipelines the list of earlier runs names
@@ -1696,45 +1963,41 @@ fn drawn_history(key: &str, drawn: &HashSet<String>, quads: &HashSet<String>) ->
 /// which pipelines fade is said only at the draw, but a creation
 /// says what it draws to. In one run 382 of the 451 pipelines with a
 /// variant drew to the two six-target sets, which 6,924 of the listed
-/// creations do. The optional lazy replay is deliberately narrower:
-/// only the exact recorded base and variant keys are eligible.
-fn listed(drawn_only: bool) {
+/// creations do. Lazy replay uses exact mask history. Optional predictions
+/// add only bounded base keys before loading any shader containers.
+fn listed(lazy: bool, replay_drawn: bool, plan: Predictions, baseline: ProgressCounts) {
     let listing = Listing::begin(&LISTING);
     set_worker_phase(&HOLD, true);
     let spawned = std::thread::Builder::new().name("bogdy-pipelines-listed".into()).spawn(move || {
         let _listing = listing;
-        queue_listed(drawn_only);
-    });
-    if let Err(e) = spawned {
-        tracing::warn!(error = %e, "pipelines: no thread to queue the listed ones");
-    }
-    progress();
-}
-
-/// Queues every pipeline of the list (body of [`listed`], also used by
-/// [`prepare`]): (listed, queued, quad mask variants).
-fn queue_listed(drawn_only: bool) -> [u64; 3] {
-    {
         let began = Instant::now();
         // Before any listed pipeline is queued: those it names with a blob on
         // disk are passed over undescribed (`Pending::make`).
-        if !drawn_only {
+        if !lazy {
             super::manifest::load();
+        }
+        let predict = (plan.cuts || plan.siblings)
+            && prediction_room(avail_memory_headroom(), crate::cardmem::fresh_figures());
+        if lazy && !replay_drawn && !predict {
+            tracing::info!("pipelines: skipped prediction replay for lack of memory headroom");
+            return;
         }
         let mut list = super::created::list();
         let with_variant = prior_quads();
         let drawn_keys = prior_draws();
         let count = list.len();
+        let siblings = if predict && plan.siblings {
+            super::created::sibling_keys(&list, drawn_keys, SIBLING_LIMIT)
+        } else {
+            HashSet::new()
+        };
         // Some world geometry is created for the first time mid-drive.
         // Lazy creation alone cannot prepare it before the immediate draw.
         // Filter before resolving shaders so unused permutations retain
         // neither a container nor a shared Pending for the entire session.
-        let mut containers = if drawn_only {
-            list.retain(|record| {
-                !record.shaders.is_empty()
-                    && !matches!(record.shaders.as_slice(), [only] if only.0 == "compute")
-                    && drawn_history(&record.key(), drawn_keys, with_variant).0
-            });
+        let mut containers = if lazy {
+            let history = replay_drawn.then_some((drawn_keys, with_variant));
+            select_lazy(&mut list, history, &siblings, predict && plan.cuts);
             let hashes = list.iter().flat_map(|record| record.shaders.iter().map(|(_, h)| h.as_str())).collect();
             super::created::selected_containers(&hashes)
         } else {
@@ -1752,7 +2015,7 @@ fn queue_listed(drawn_only: bool) -> [u64; 3] {
                 .collect();
             let Some(shaders) = shaders else {
                 // Even an unavailable shader can identify targets for other records.
-                if !drawn_only && !with_variant.is_empty()
+                if !lazy && !with_variant.is_empty()
                     && with_variant.contains(&listed.key())
                     && let Some(g) = listed.graphics()
                 {
@@ -1762,13 +2025,13 @@ fn queue_listed(drawn_only: bool) -> [u64; 3] {
                 return None;
             };
             let p = Pending::new(shaders, listed.graphics());
-            if drawn_only && listed_quad_key(&listed.shaders, &p).as_ref() != p.key() {
+            if lazy && listed_quad_key(&listed.shaders, &p).as_ref() != p.key() {
                 // A shared container resolved with a different stage.
                 // Let live creation supply this record instead.
                 without_shader += 1;
                 return None;
             }
-            if !drawn_only && !with_variant.is_empty()
+            if !lazy && !with_variant.is_empty()
                 && let Some(g) = &p.graphics
                 && with_variant.contains(listed_quad_key(&listed.shaders, &p).as_ref())
             {
@@ -1776,26 +2039,32 @@ fn queue_listed(drawn_only: bool) -> [u64; 3] {
             }
             Some(shared(p))
         });
+        let mut related_preloads = 0;
         let mut enqueue = |p: Arc<Pending>, variant: bool| {
-            collect_listed(&p);
-            if drawn_only || drawn_keys.contains(p.key()) {
+            if (lazy && variant) || drawn_keys.contains(p.key()) {
                 p.mark_preload_drawn();
                 drawn_marked += 1;
+            } else if predict {
+                let sibling = siblings.contains(p.key());
+                mark_prediction(&p, lazy, plan.cuts, sibling, &CUTS);
+                if sibling && p.preload_tier() == TIER_PREDICTED {
+                    related_preloads += 1;
+                }
             }
-            queue(&p);
-            queued += 1;
+            if !preload_on_creation(lazy, p.computes(), p.preload_tier()) {
+                return;
+            }
+            queued += u64::from(queue(&p));
             if variant {
                 let q = shared(Pending::quad_of(&p));
-                collect_listed(&q);
-                if drawn_only || drawn_keys.contains(q.key()) {
+                if lazy || drawn_keys.contains(q.key()) {
                     q.mark_preload_drawn();
                     drawn_marked += 1;
                 }
-                queue(&q);
-                variants += 1;
+                variants += u64::from(queue(&q));
             }
         };
-        if drawn_only {
+        if lazy {
             for p in resolved {
                 let (_, variant) = drawn_history(p.key(), drawn_keys, with_variant);
                 enqueue(p, variant);
@@ -1815,7 +2084,8 @@ fn queue_listed(drawn_only: bool) -> [u64; 3] {
         }
         tracing::info!(
             listed = count,
-            drawn_only,
+            drawn_only = lazy && replay_drawn && !predict,
+            related_preloads,
             selected,
             stored_shaders,
             queued,
@@ -1826,173 +2096,11 @@ fn queue_listed(drawn_only: bool) -> [u64; 3] {
             ms = began.elapsed().as_millis() as u64,
             "pipelines: those of the title's creations in earlier runs are queued"
         );
-        [count as u64, queued, variants]
+    });
+    if let Err(e) = spawned {
+        tracing::warn!(error = %e, "pipelines: no thread to queue the listed ones");
     }
-}
-
-/// What [`prepare`] did (VIctory Bogdy, `bogdy prepare`).
-pub struct Prepared {
-    /// Creations in the list, and pipelines queued (with their quad mask variants).
-    pub listed: u64,
-    pub queued: u64,
-    /// Host pipelines compiled (no blob on disk), created from their blob,
-    /// and not created because their blob is on disk.
-    pub compiled: u64,
-    pub loaded: u64,
-    pub passed_over: u64,
-    /// Translations taken from the shader cache, and made.
-    pub translations_cached: u64,
-    pub translated: u64,
-    pub seconds: f64,
-    /// V2.2 warm-up pass ([`prepare_warmup`]): pipelines queued again to be
-    /// created from their blob, and its seconds.
-    pub warmed_up: u64,
-    pub warmup_seconds: f64,
-}
-
-/// VIctory Bogdy V2.2: while set, [`Pending::make`] passes over no listed
-/// pipeline for its blob on disk: each is created (from its blob) and then
-/// released as usual. Set only by [`prepare`]'s warm-up pass.
-static PREPARE_WARMUP: AtomicBool = AtomicBool::new(false);
-
-/// The listed pipelines [`queue_listed`] queued, kept while `Some` (PREPARE).
-static LISTED: Mutex<Option<Vec<Arc<Pending>>>> = Mutex::new(None);
-
-fn collect_listed(p: &Arc<Pending>) {
-    if let Some(all) = LISTED.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-        all.push(p.clone());
-    }
-}
-
-/// `BOGDY_PREPARE_WARMUP` (default on, `0` off): PREPARE ends with a pass
-/// that creates every listed pipeline from its blob once, so the driver's
-/// own cache holds them all and the first start after PREPARE is as quick
-/// as the second (PREPARE had only compiled or passed over most of them).
-fn prepare_warmup_wanted() -> bool {
-    !std::env::var("BOGDY_PREPARE_WARMUP")
-        .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
-}
-
-/// Of `listed`, those the warm-up pass queues again: not kept made (a kept
-/// one was created in this process already) and not queued (released or
-/// passed over).
-fn warmup_candidates(listed: &[Arc<Pending>]) -> Vec<Arc<Pending>> {
-    let mut seen = HashSet::new();
-    listed
-        .iter()
-        .filter(|p| p.made.get().is_none() && p.queue_state.load(Ordering::Relaxed) == NOT_QUEUED)
-        .filter(|p| seen.insert(Arc::as_ptr(p)))
-        .cloned()
-        .collect()
-}
-
-/// PREPARE's warm-up pass: every listed pipeline not kept made is queued
-/// again with [`PREPARE_WARMUP`] set, so it is created from its blob and
-/// released. Returns how many were queued, once all are made.
-fn prepare_warmup(listed: &[Arc<Pending>], progress: &impl Fn(u64, u64)) -> u64 {
-    let again = warmup_candidates(listed);
-    if again.is_empty() {
-        return 0;
-    }
-    PREPARE_WARMUP.store(true, Ordering::Relaxed);
-    {
-        let _queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
-        for p in &again {
-            p.warmed.store(false, Ordering::Relaxed);
-        }
-    }
-    let finished_before = FINISHED.load(Ordering::Relaxed);
-    for p in &again {
-        queue(p);
-    }
-    let mut told = Instant::now();
-    while WAITING.load(Ordering::Relaxed) > 0 {
-        std::thread::sleep(Duration::from_millis(100));
-        if told.elapsed() >= Duration::from_secs(5) {
-            told = Instant::now();
-            let made = FINISHED.load(Ordering::Relaxed) - finished_before;
-            progress(made, made + WAITING.load(Ordering::Relaxed));
-        }
-    }
-    PREPARE_WARMUP.store(false, Ordering::Relaxed);
-    again.len() as u64
-}
-
-/// VIctory Bogdy (`bogdy prepare`, as in V2.1): without the title, makes
-/// every pipeline the list of earlier runs names (`super::created`, the
-/// list a run keeps writing), and waits until all are made and their blobs
-/// written. `progress` is called about every 5 s with (made, queued).
-pub fn prepare(progress: impl Fn(u64, u64)) -> Result<Prepared, String> {
-    use super::blobs::{LOADED, MADE, PASSED_OVER};
-    if super::blobs::dir().is_none() {
-        return Err("no pipeline cache folder (BOGDY_CACHE_DIR)".into());
-    }
-    if crate::host::host().is_none() {
-        return Err("no host D3D12 device".into());
-    }
-    let began = Instant::now();
-    let (hits, misses) = crate::shader_cache::counts();
-    let finished_before = FINISHED.load(Ordering::Relaxed);
-    // Burst mode, as at a start: without it the workers count as in play
-    // (`bulk_building()` false), so the in-world cap (2 on 6C/12T) made
-    // PREPARE run on two workers and the burst ones left.
-    set_worker_phase(&HOLD, true);
-    let warmup = prepare_warmup_wanted();
-    if warmup {
-        *LISTED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Vec::new());
-    }
-    // `BOGDY_PREPARE_DRAWN=1`: only the pipelines earlier runs drew with. After
-    // an engine update none is cached, and the whole list takes many hours.
-    let drawn_only = std::env::var_os("BOGDY_PREPARE_DRAWN").is_some_and(|v| v == "1");
-    let [listed, queued, variants] = queue_listed(drawn_only);
-    let mut told = Instant::now();
-    while WAITING.load(Ordering::Relaxed) > 0 {
-        std::thread::sleep(Duration::from_millis(100));
-        if told.elapsed() >= Duration::from_secs(5) {
-            told = Instant::now();
-            let made = FINISHED.load(Ordering::Relaxed) - finished_before;
-            progress(made, made + WAITING.load(Ordering::Relaxed));
-        }
-    }
-    // The blobs of what was compiled must be on disk before they are read.
-    while super::blobs::writes_pending() > 0 {
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    let collected = LISTED.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
-    let warm_began = Instant::now();
-    let (loaded_before, compiled_before) = (LOADED.load(Ordering::Relaxed), MADE.load(Ordering::Relaxed));
-    let warmed_up = if warmup { prepare_warmup(&collected, &progress) } else { 0 };
-    let warmup_seconds = warm_began.elapsed().as_secs_f64();
-    if warmup {
-        tracing::info!(
-            queued_again = warmed_up,
-            created_from_blob = LOADED.load(Ordering::Relaxed) - loaded_before,
-            compiled = MADE.load(Ordering::Relaxed) - compiled_before,
-            s = format_args!("{warmup_seconds:.1}"),
-            "prepare: warm-up pass, every listed pipeline created from its blob once (BOGDY_PREPARE_WARMUP=0 skips it)"
-        );
-    }
-    drop(collected);
-    set_worker_phase(&HOLD, false);
-    while super::blobs::writes_pending() > 0 {
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    super::blobs::end();
-    // The warm manifest too: without it the next start remakes the whole list inside the game.
-    super::blobs::save_created();
-    let (hits_now, misses_now) = crate::shader_cache::counts();
-    Ok(Prepared {
-        listed,
-        queued: queued + variants,
-        compiled: MADE.load(Ordering::Relaxed),
-        loaded: LOADED.load(Ordering::Relaxed),
-        passed_over: PASSED_OVER.load(Ordering::Relaxed),
-        translations_cached: hits_now - hits,
-        translated: misses_now - misses,
-        seconds: began.elapsed().as_secs_f64(),
-        warmed_up,
-        warmup_seconds,
-    })
+    progress(baseline);
 }
 
 /// The once-only reader can still be resolving its first job when the
@@ -2028,55 +2136,15 @@ pub(super) fn startup_active() -> bool {
     HOLD.load(Ordering::Relaxed)
 }
 
-/// What was made (all, and by title threads) when the start's queue drained:
-/// what is made after it is made in play ([`made_in_play`]).
-static PLAY_FROM: [AtomicU64; 2] = [AtomicU64::new(u64::MAX), AtomicU64::new(0)];
-
-/// Pipelines made since the start's queue drained, all and by title
-/// threads (each a draw that waited or was dropped): the F9 panel's count,
-/// 0 after a complete PREPARE. `None` while the start holds.
-pub(crate) fn made_in_play() -> Option<(u64, u64)> {
-    let from = PLAY_FROM[0].load(Ordering::Relaxed);
-    (from != u64::MAX).then(|| {
-        (
-            FINISHED.load(Ordering::Relaxed).saturating_sub(from),
-            MADE_HERE.load(Ordering::Relaxed).saturating_sub(PLAY_FROM[1].load(Ordering::Relaxed)),
-        )
-    })
-}
-
 fn end_startup() {
-    PLAY_FROM[1].store(MADE_HERE.load(Ordering::Relaxed), Ordering::Relaxed);
-    PLAY_FROM[0].store(FINISHED.load(Ordering::Relaxed), Ordering::Relaxed);
-    super::preload_hold_ended();
     set_worker_phase(&HOLD, false);
+    if let Some(observer) = super::PSO_OBSERVER.get() {
+        (observer.drained)();
+    }
     prebind::finish();
 }
 
 const HOLD_EMPTY: Duration = Duration::from_secs(3);
-
-/// VIctory Bogdy V2.2 (`BOGDY_PIPELINE_STUCK_S`, seconds, default 180, `0`
-/// = no limit): with pipelines waiting and none made for this long, the
-/// title is held for them no more ([`progress`], [`wait_until_all_made`]).
-/// Both waits had no limit, so anything that keeps a pipeline from being
-/// made kept the title at its loading screen for good, the count a few
-/// short of its end, with nothing in the log.
-fn hold_stuck() -> Option<Duration> {
-    static S: OnceLock<u64> = OnceLock::new();
-    let s = *S.get_or_init(|| parse_stuck_s(std::env::var("BOGDY_PIPELINE_STUCK_S").ok().as_deref()));
-    (s > 0).then(|| Duration::from_secs(s))
-}
-
-fn parse_stuck_s(raw: Option<&str>) -> u64 {
-    match raw.map(str::trim) {
-        None | Some("") => 180,
-        Some(v) if v.eq_ignore_ascii_case("off") => 0,
-        Some(v) => v.parse::<u64>().map_or(180, |s| if s == 0 { 0 } else { s.max(30) }),
-    }
-}
-
-/// None was made for [`hold_stuck`] with some waiting, and none has been since.
-static STUCK: AtomicBool = AtomicBool::new(false);
 
 /// Whether the title stands in [`wait_until_all_made`] (its watchdog is
 /// fed meanwhile, [`feeder`]).
@@ -2107,11 +2175,32 @@ impl PhasePreloads {
 }
 
 static PHASE_PRELOADS: PhasePreloads = PhasePreloads(AtomicUsize::new(0));
+static WARMING_CACHE: AtomicBool = AtomicBool::new(false);
 
 /// Include both the title's creation calls and the subsequent host wait in
 /// the first cache check, even if the initial menu queue drained earlier.
 pub fn with_render_phase_preloads<R>(create_and_wait: impl FnOnce() -> R) -> R {
-    PHASE_PRELOADS.during(create_and_wait)
+    PHASE_PRELOADS.during(|| {
+        let result = create_and_wait();
+        if drivercache::adaptive() {
+            static WARM: std::sync::Once = std::sync::Once::new();
+            WARM.call_once(|| {
+                struct Warming;
+                impl Drop for Warming {
+                    fn drop(&mut self) {
+                        WARMING_CACHE.store(false, Ordering::Relaxed);
+                    }
+                }
+                // The render-phase fence has cleared AT_PHASES and the
+                // queue can be empty. Keep feeding through the scan too.
+                feeder();
+                WARMING_CACHE.store(true, Ordering::Relaxed);
+                let _warming = Warming;
+                drivercache::warm_at_startup();
+            });
+        }
+        result
+    })
 }
 
 pub(crate) fn recovering_preloads() -> bool {
@@ -2136,18 +2225,14 @@ pub fn wait_until_all_made() {
     feeder();
     set_worker_phase(&AT_PHASES, true);
     sync_driver_compiler_priority(true);
-    while phases_pending(&LISTING, &WAITING) && !STUCK.load(Ordering::Relaxed) {
+    while phases_pending(&LISTING, &WAITING) {
         std::thread::sleep(Duration::from_millis(50));
-    }
-    if WAITING.load(Ordering::Relaxed) > 0 {
-        tracing::warn!(
-            still_waiting = WAITING.load(Ordering::Relaxed),
-            ms = began.elapsed().as_millis() as u64,
-            "pipelines: the title's render phases are built with pipelines still waiting that are not being made; the title goes on without them"
-        );
     }
     set_worker_phase(&AT_PHASES, false);
     sync_driver_compiler_priority(false);
+    if let Some(h) = crate::host::host() {
+        crate::host::apply_background_mode(h);
+    }
     super::shed_dxil();
     let held_ms = began.elapsed().as_millis() as u64;
     super::blobs::report_cache_reuse("render phases");
@@ -2159,6 +2244,8 @@ pub fn wait_until_all_made() {
         kept_compute = KEPT_COMPUTE.load(Ordering::Relaxed),
         preload_ram_skipped = PRELOAD_RAM_SKIPPED.load(Ordering::Relaxed),
         kept_preloaded = KEPT_PRELOADED.load(Ordering::Relaxed),
+        cut_preloads = CUTS.load(Ordering::Relaxed),
+        predictions_skipped = PREDICTIONS_SKIPPED.load(Ordering::Relaxed),
         "pipelines: the title's render phases are built, it was held until every queued pipeline was made"
     );
     #[cfg(feature = "replay")]
@@ -2188,6 +2275,10 @@ fn capture_ready_graphics(dir: &std::path::Path) {
 /// Pipelines made of those ever queued (by workers and by title threads).
 static FINISHED: AtomicU64 = AtomicU64::new(0);
 
+pub(super) fn evidence_counts() -> (bool, u64, u64) {
+    (LISTING.load(Ordering::Acquire), IN_WAIT.load(Ordering::Relaxed), FINISHED.load(Ordering::Relaxed))
+}
+
 /// One left the queue made.
 fn finished() {
     FINISHED.fetch_add(1, Ordering::Relaxed);
@@ -2196,8 +2287,7 @@ fn finished() {
     }
 }
 
-/// `BOGDY_HIDE_PIPELINE_BANNER`: hides the top-of-screen "Compiling pipelines"
-/// progress banner while keeping startup holding and background compilation intact.
+/// `BOGDY_HIDE_PIPELINE_BANNER` hides progress without changing the startup hold or workers.
 fn hide_pipeline_banner() -> bool {
     static HIDE: OnceLock<bool> = OnceLock::new();
     *HIDE.get_or_init(|| {
@@ -2298,10 +2388,116 @@ fn pipeline_banner_visible(
     hold || (waiting != 0 && eligible)
 }
 
+/// Cumulative activity indicators. A pipeline can use several shaders,
+/// and a manifest skip is already included in the pass count.
+#[derive(Clone, Copy, Default)]
+struct ProgressCounts {
+    hits: u64,
+    misses: u64,
+    disk: u64,
+    loads: u64,
+    makes: u64,
+    passes: u64,
+}
+
+impl ProgressCounts {
+    fn sample() -> Self {
+        use super::blobs;
+        let (hits, misses) = crate::shader_cache::counts();
+        Self {
+            hits,
+            misses,
+            disk: blobs::DISK_LOADED.load(Ordering::Relaxed),
+            loads: blobs::LOADED.load(Ordering::Relaxed),
+            makes: blobs::MADE.load(Ordering::Relaxed),
+            passes: blobs::PASSED_OVER.load(Ordering::Relaxed),
+        }
+    }
+
+    fn since(self, previous: Self) -> Activity {
+        let disk = self.disk.saturating_sub(previous.disk);
+        let queued = self.loads.saturating_sub(previous.loads).saturating_sub(disk);
+        let work = if self.misses.saturating_sub(previous.misses) > 0 {
+            ProgressWork::Compiling
+        } else if self.makes.saturating_sub(previous.makes) > 0 {
+            ProgressWork::Building
+        } else if queued > 0 || self.passes.saturating_sub(previous.passes) > 0 {
+            ProgressWork::Preparing
+        } else {
+            ProgressWork::Unknown
+        };
+        Activity { loading: disk > 0 || self.hits.saturating_sub(previous.hits) > 0, work }
+    }
+}
+
+// Ordered by increasing priority for the two-tick window.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum ProgressWork {
+    #[default]
+    Unknown,
+    Preparing,
+    Building,
+    Compiling,
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+struct Activity {
+    loading: bool,
+    work: ProgressWork,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ProgressText {
+    headline: &'static str,
+    detail: Option<&'static str>,
+    meter: bool,
+}
+
+struct ProgressWindow {
+    previous: ProgressCounts,
+    last: Activity,
+}
+
+impl ProgressWindow {
+    fn new(baseline: ProgressCounts) -> Self {
+        Self { previous: baseline, last: Activity::default() }
+    }
+
+    fn tick(&mut self, now: ProgressCounts, waiting: u64, of: u64, listing: bool) -> ProgressText {
+        let current = now.since(self.previous);
+        self.previous = now;
+        if waiting == 0 {
+            self.last = Activity::default();
+            if of == 0 || listing {
+                return ProgressText { headline: "Checking the shader cache", detail: None, meter: false };
+            }
+            return ProgressText { headline: "Finishing up", detail: None, meter: true };
+        }
+        let loading = current.loading || self.last.loading;
+        let work = current.work.max(self.last.work);
+        self.last = current;
+        let (headline, detail) = if loading {
+            let detail = match work {
+                ProgressWork::Compiling => Some("Compiling missing shaders"),
+                ProgressWork::Building => Some("Preparing shaders"),
+                _ => None,
+            };
+            ("Loading shaders from the cache", detail)
+        } else {
+            let headline = match work {
+                ProgressWork::Compiling => "Compiling shaders",
+                ProgressWork::Building | ProgressWork::Preparing | ProgressWork::Unknown => "Preparing shaders",
+            };
+            (headline, None)
+        };
+        ProgressText { headline, detail, meter: true }
+    }
+}
+
 /// Starts the thread that shows the queue's progress across the top of
 /// the picture while pipelines are being made, a bar and "made / of" for
 /// the batch since the queue was last empty, and that ends the hold.
-fn progress() {
+fn progress(baseline: ProgressCounts) {
     let banner = std::env::var("BOGDY_PIPELINE_BANNER").unwrap_or_default().trim().to_ascii_lowercase();
     let hide_banner = hide_pipeline_banner();
     let spawned = std::thread::Builder::new().name("bogdy-pipelines-progress".into()).spawn(move || {
@@ -2309,35 +2505,16 @@ fn progress() {
         let mut batch_from = FINISHED.load(Ordering::Relaxed);
         let mut empty_since: Option<Instant> = None;
         let mut shown = None;
-        // All that was finished when one was last made, and when ([`hold_stuck`]).
-        let mut still = (FINISHED.load(Ordering::Relaxed), Instant::now());
+        let mut window = ProgressWindow::new(baseline);
         let mut stall = StallWatch::default();
         loop {
             std::thread::sleep(Duration::from_millis(250));
-            let finished_now = FINISHED.load(Ordering::Relaxed);
-            let waiting_now = WAITING.load(Ordering::Relaxed);
-            if finished_now != still.0 || waiting_now == 0 {
-                still = (finished_now, Instant::now());
-                STUCK.store(false, Ordering::Relaxed);
-            } else if !STUCK.load(Ordering::Relaxed) && hold_stuck().is_some_and(|d| still.1.elapsed() >= d) {
-                tracing::warn!(
-                    waiting = waiting_now,
-                    s = still.1.elapsed().as_secs(),
-                    workers_busy = BUSY.load(Ordering::Relaxed),
-                    held = HOLD.load(Ordering::Relaxed),
-                    "pipelines: none was made for this long with these still waiting; the title is held for them no \
-                     more (BOGDY_PIPELINE_STUCK_S)"
-                );
-                STUCK.store(true, Ordering::Relaxed);
-                if HOLD.load(Ordering::Relaxed) {
-                    end_startup();
-                    sync_driver_compiler_priority(false);
-                }
-            }
             let waiting = WAITING.load(Ordering::Relaxed);
             let finished = FINISHED.load(Ordering::Relaxed);
             let made = finished.saturating_sub(batch_from);
-            let of = made + waiting;
+            let of = made.saturating_add(waiting);
+            // Advance even while hidden so one batch cannot label the next.
+            let text = window.tick(ProgressCounts::sample(), waiting, of, LISTING.load(Ordering::Acquire));
             let hold = HOLD.load(Ordering::Relaxed);
             // Report once per stall, even with the banner hidden.
             stall.check(waiting, finished, Instant::now(), || report_stall(waiting, finished));
@@ -2378,12 +2555,10 @@ fn progress() {
             } else {
                 None
             };
-            // While the player is held, the centred loading card.
-            let card = hold && super::holding_input();
-            if visible && shown != Some((made, of, card, pressure)) {
-                shown = Some((made, of, card, pressure));
-                crate::overlay::centre_top(card);
-                crate::overlay::show_at_top(progress_panel(made, of, card, pressure));
+            let state = (text, made, of, pressure);
+            if visible && shown != Some(state) {
+                shown = Some(state);
+                crate::overlay::show_progress(progress_panel(text, made, of, pressure));
             } else if !visible && shown.take().is_some() {
                 crate::overlay::hide_top();
             }
@@ -2395,87 +2570,21 @@ fn progress() {
     }
 }
 
-/// A count with thousands grouped (`12.340` in Spanish, `12,340` in English).
-fn grouped(n: u64) -> String {
-    let sep = if bogdy_core::i18n::language() == "es" { '.' } else { ',' };
-    let digits = n.to_string();
-    let mut out = String::new();
-    for (i, d) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
-            out.push(sep);
-        }
-        out.push(d);
-    }
-    out
-}
-
-/// The progress panel: while the start holds the player, the centred
-/// loading card (brand, what is prepared, the count, a gold bar and why it
-/// waits); later, a compact line across the top with its bar.
-fn progress_panel(made: u64, of: u64, hold: bool, pressure: Option<Pressure>) -> crate::overlay::Panel {
-    use crate::overlay::{Band, Panel, Row, Span, Tone};
-    let tr = |key: &str, en: &'static str| bogdy_core::i18n::lookup(key).unwrap_or(en);
-    let count = format!("{} / {}", grouped(made), grouped(of));
-    let filled = if of == 0 { u16::MAX } else { (made * u64::from(u16::MAX) / of) as u16 };
-    let meter = Row {
-        band: Band::Meter { parts: vec![(filled, crate::overlay::accent_rgb())], mark: None, thick: 4 },
-        spans: Vec::new(),
-    };
-    let mut panel = if !hold {
-        const COLUMNS: u16 = 40;
-        let at = COLUMNS.saturating_sub(count.chars().count() as u16);
-        Panel {
-            columns: COLUMNS,
-            rows: vec![
-                Row {
-                    band: Band::Plain,
-                    spans: vec![
-                        Span { column: 0, text: tr("card.compiling", "Compiling pipelines").into(), tone: Tone::Text },
-                        Span { column: at, text: count, tone: Tone::Value },
-                    ],
-                },
-                meter,
-            ],
-        }
-    } else {
-    const COLUMNS: u16 = 44;
-    let span = |column: u16, text: &str, tone| Span { column, text: text.to_owned(), tone };
-    let plain = |spans| Row { band: Band::Plain, spans };
-    let percent = format!("{}%", if of == 0 { 100 } else { made * 100 / of });
-    Panel {
-        columns: COLUMNS,
-        rows: vec![
-            Row {
-                band: Band::Title,
-                spans: vec![span(0, "Theseus", Tone::Brand), span(COLUMNS - 8, "STUDIO", Tone::Sunset)],
-            },
-            plain(Vec::new()),
-            plain(vec![
-                span(0, tr("card.preparing", "Preparing shaders..."), Tone::Heading),
-                span(COLUMNS.saturating_sub(percent.len() as u16), &percent, Tone::Value),
-            ]),
-            meter,
-            plain(vec![span(COLUMNS.saturating_sub(count.chars().count() as u16), &count, Tone::Dim)]),
-            plain(vec![span(0, tr("card.hold", "The game starts once every one is ready."), Tone::Dim)]),
-        ],
-    }
-    };
-    if let Some(Pressure { resource, slots }) = pressure {
+fn progress_panel(text: ProgressText, made: u64, of: u64, pressure: Option<Pressure>) -> bogdy_overlay::Notice {
+    let warning = pressure.map(|Pressure { resource, slots }| {
         let resource = match resource {
-            super::MemoryLimit::Commit => "Windows commit",
-            super::MemoryLimit::Ram => "available RAM",
+            super::MemoryLimit::Commit => "virtual memory",
+            super::MemoryLimit::Ram => "free RAM",
         };
         let workers = if slots == 1 { "worker" } else { "workers" };
-        panel.rows.push(Row {
-            band: Band::Plain,
-            spans: vec![Span {
-                column: 0,
-                text: format!("Low {resource} - up to {slots} {workers}"),
-                tone: Tone::Value,
-            }],
-        });
+        format!("Low on {resource}, up to {slots} {workers}")
+    });
+    bogdy_overlay::Notice::Progress {
+        headline: text.headline.into(),
+        detail: text.detail.map(str::to_owned),
+        done: (text.meter && of != 0).then_some((made, of)),
+        warning,
     }
-    panel
 }
 
 /// Title pipelines created (with shaders): graphics and mesh, compute.
@@ -2510,12 +2619,13 @@ fn wait(p: &Pending, frame: u64) {
     let started = Instant::now();
     // (A graphics pipeline takes a driver well under the budget mostly;
     // one made here can take longer, and the frame's budget is spent then.)
-    if !p.computes() && claim(p) {
+    if !p.slow.load(Ordering::Relaxed) && !p.computes() && claim(p) {
         make_here(p);
     } else {
         until_made(p, left);
     }
-    let waited = started.elapsed().min(left);
+    let elapsed = started.elapsed();
+    let waited = account_budget_wait(elapsed, left, crate::host::note_hitch_us);
     {
         let mut spent = SPENT.lock().unwrap_or_else(|e| e.into_inner());
         // A frame that began meanwhile has its own budget.
@@ -2526,7 +2636,7 @@ fn wait(p: &Pending, frame: u64) {
     #[cfg(feature = "diagnostics")]
     crate::copystat::add(
         crate::copystat::C::PipelineWaitUs,
-        started.elapsed().as_micros() as u64,
+        elapsed.as_micros() as u64,
     );
     #[cfg(feature = "diagnostics")]
     p.evidence.budget_wait_us.fetch_add(waited.as_micros() as u64, Ordering::Relaxed);
@@ -2540,7 +2650,7 @@ const QUEUED: u8 = 1;
 const REQUESTED: u8 = 2;
 const MAKING: u8 = 3;
 
-/// How far into the graphics lane [`Queue::pop`] looks for a pipeline
+/// How far into the graphics lane [`Queue::pop_any`] looks for a pipeline
 /// whose new shaders no other worker is compiling: a material's variants
 /// run to more than 64 in the world's load.
 const GRAPHICS_SCAN: usize = 256;
@@ -2625,6 +2735,23 @@ impl Queue {
             return true;
         }
         false
+    }
+
+    /// Whether warm-start worker `worker` leaves because the cache it was
+    /// added for turned out cold ([`startup_cache_cold`]).
+    fn retire_warm_worker(&mut self, worker: usize, uncached: u64) -> bool {
+        if !startup_cache_cold(uncached) {
+            return false;
+        }
+        self.done(worker);
+        static TOLD: AtomicBool = AtomicBool::new(false);
+        if !TOLD.swap(true, Ordering::Relaxed) {
+            tracing::info!(
+                uncached,
+                "host pipeline workers: pipelines are compiled without a cached blob, the warm-start workers leave"
+            );
+        }
+        true
     }
 
     fn pressure(&self, workers: usize) -> Option<Pressure> {
@@ -2736,7 +2863,7 @@ impl Queue {
             match p.preload_tier() {
                 TIER_DRAWN => self.preload_drawn.push_back(p.clone()),
                 TIER_NO_DEPTH_SHADOW => self.preload_shadows.push_back(p.clone()),
-                TIER_NO_DEPTH_OTHER => self.preload_other.push_back(p.clone()),
+                TIER_NO_DEPTH_OTHER | TIER_PREDICTED => self.preload_other.push_back(p.clone()),
                 _ => self.queued.push_back(p.clone()),
             }
         }
@@ -2765,7 +2892,12 @@ impl Queue {
         Some(p)
     }
 
+    #[cfg(test)]
     fn pop(&mut self, worker: usize) -> Option<Arc<Pending>> {
+        self.pop_any(worker).map(|(p, _)| p)
+    }
+
+    fn pop_any(&mut self, worker: usize) -> Option<(Arc<Pending>, bool)> {
         self.done(worker);
         // A requested entry can have been claimed by a title thread ([`claim`]).
         let requested = std::iter::from_fn(|| self.requested.pop_front())
@@ -2773,6 +2905,7 @@ impl Queue {
         // Compute pipelines ahead of graphics preloads (drawn -> rts=0 shadows
         // -> other graphics_no_depth -> async depth-tested geometry), using
         // lookahead to avoid compiling the same brand-new shader on two workers.
+        let is_requested = requested.is_some();
         let p = requested
             .or_else(|| {
                 std::iter::from_fn(|| self.compute_queued.pop_front())
@@ -2783,12 +2916,12 @@ impl Queue {
             .or_else(|| Self::pop_from_graphics(&mut self.preload_other, &self.compiling))
             .or_else(|| Self::pop_from_graphics(&mut self.queued, &self.compiling))?;
         self.begin(worker, &p);
-        Some(p)
+        Some((p, is_requested))
     }
 
     /// The first queued graphics pipeline in `lane` none of whose shaders
     /// another worker is compiling for the first time, within [`GRAPHICS_SCAN`]
-    /// of the front; else the front one (upstream#4434: -14% cold CPU).
+    /// of the front; else the front one (bogdycity/bogdy#4434: -14% cold CPU).
     fn pop_from_graphics(
         lane: &mut VecDeque<Arc<Pending>>,
         compiling: &[(usize, usize)],
@@ -2899,7 +3032,7 @@ fn start(p: &Arc<Pending>, priority: u8) {
 }
 
 /// How many pipeline workers may run concurrently during active gameplay
-/// (`!bulk_building()`): `(logical / 6).clamp(1, 3)` (MiniXS #501 — 2 on 6C/12T),
+/// (`!bulk_building()`): `(logical / 6).clamp(1, 3)` (MiniXS #501, 2 on 6C/12T),
 /// overrideable via `BOGDY_IN_WORLD_PIPELINE_WORKERS`.
 fn in_world_worker_cap() -> usize {
     static CAP: OnceLock<usize> = OnceLock::new();
@@ -2930,13 +3063,102 @@ fn leaves(index: usize, steady: usize, holding: bool) -> bool {
     index >= steady && !holding
 }
 
-fn next(worker: usize, plan: &WorkerPlan) -> Option<Arc<Pending>> {
+// Explicit worker counts are capped at 32. Size dynamically for the "low"
+// and "medium" presets on hosts with many processor groups.
+static PIPELINE_WORKER_SLOTS: OnceLock<Box<[WorkerSlot]>> = OnceLock::new();
+
+fn boost_pipeline_owner(p: &Pending) {
+    let Some(slots) = PIPELINE_WORKER_SLOTS.get() else { return };
+    static PRIORITY: OnceLock<i32> = OnceLock::new();
+    let level = *PRIORITY.get_or_init(|| match std::env::var("BOGDY_PIPELINE_HOLD_PRIORITY") {
+        Ok(v) if v.trim().eq_ignore_ascii_case("normal") => 0,
+        _ => 1,
+    });
+    donate_priority(p, slots, level);
+}
+
+fn donate_priority(p: &Pending, slots: &[WorkerSlot], level: i32) {
+    let Some((index, epoch)) = unpack_owner(p.owner.load(Ordering::Acquire)) else { return };
+    let Some(slot) = slots.get(index) else { return };
+    slot.boost_if_epoch_with(epoch, false, |handle, _, _| {
+        // SAFETY: the registration keeps the duplicate alive under the slot lock.
+        handle != 0 && unsafe {
+            windows_sys::Win32::System::Threading::SetThreadPriority(handle as _, level) != 0
+        }
+    });
+}
+
+struct PipelineOwnerGuard<'a> {
+    p: Arc<Pending>,
+    slot: &'a WorkerSlot,
+    token: u64,
+    requested: bool,
+    bulk: bool,
+    current_bulk: &'a mut Option<bool>,
+}
+
+impl<'a> PipelineOwnerGuard<'a> {
+    fn begin(
+        p: Arc<Pending>, slot: &'a WorkerSlot, index: usize, requested: bool, bulk: bool,
+        current_bulk: &'a mut Option<bool>,
+    ) -> Self {
+        let token = pack_owner(index, slot.begin_recording());
+        p.owner.store(token, Ordering::Release);
+        Self { p, slot, token, requested, bulk, current_bulk }
+    }
+
+    fn prepare(&mut self) {
+        let current_bulk = &mut *self.current_bulk;
+        if *current_bulk != Some(self.bulk) || self.requested && !self.bulk {
+            self.slot.if_unboosted(|| {
+                sync_worker_priority(self.bulk, current_bulk);
+                if self.requested && !self.bulk {
+                    set_compile_priority(0);
+                }
+            });
+        }
+    }
+}
+
+fn set_compile_priority(level: i32) -> bool {
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};
+    // SAFETY: synchronous call on the compiling thread.
+    unsafe { SetThreadPriority(GetCurrentThread(), level) != 0 }
+}
+
+impl Drop for PipelineOwnerGuard<'_> {
+    fn drop(&mut self) {
+        // An unasked warm-up can release and requeue this same Pending
+        // before returning. Never clear its successor's owner.
+        let _ = self.p.owner.compare_exchange(self.token, 0, Ordering::Release, Ordering::Relaxed);
+        self.slot.end_recording();
+        // A donation can beat prepare() after a bulk transition. The restored
+        // baseline then belongs to this job, not to the cached worker mode.
+        if self.slot.is_boosted() {
+            *self.current_bulk = None;
+        }
+        let baseline = if self.bulk { 0 } else { -1 };
+        let restored = self.slot.ensure_normal_with(|_, _, _| set_compile_priority(baseline));
+        if !restored && self.requested && !self.bulk {
+            set_compile_priority(baseline);
+        }
+    }
+}
+
+fn next<'a>(
+    worker: usize, plan: &WorkerPlan, warm_extra: bool, current_bulk: &'a mut Option<bool>,
+) -> Option<PipelineOwnerGuard<'a>> {
     let drawn_floor = drawn_preload_floor();
     let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     let cap = in_world_worker_cap();
     let req_cap = in_world_requested_cap();
     loop {
         if queue.retire_worker(worker, plan, startup_active()) {
+            return None;
+        }
+        if warm_extra && queue.retire_warm_worker(worker, uncached_creations()) {
+            // This worker may have taken the only wake for a queued job.
+            Work::Any.signal().notify_one();
             return None;
         }
         let bulk = bulk_building();
@@ -2965,15 +3187,18 @@ fn next(worker: usize, plan: &WorkerPlan) -> Option<Arc<Pending>> {
             continue;
         }
         let popped = match work {
-            Work::Any => queue.pop(worker),
-            Work::Requested => queue.pop_requested(worker),
+            Work::Any => queue.pop_any(worker),
+            Work::Requested => queue.pop_requested(worker).map(|p| (p, true)),
             Work::Parked => {
                 queue.done(worker);
                 None
             }
         };
-        if let Some(p) = popped {
-            return Some(p);
+        if let Some((p, requested)) = popped {
+            // Publish while still holding QUEUE. A failed claim can now
+            // immediately donate priority, even before the first make call.
+            let slot = &PIPELINE_WORKER_SLOTS.get().unwrap()[worker];
+            return Some(PipelineOwnerGuard::begin(p, slot, worker, requested, bulk, current_bulk));
         }
         queue = work.signal().wait(queue).unwrap_or_else(|e| e.into_inner());
     }
@@ -3016,73 +3241,8 @@ fn total_ram_gib() -> Option<u64> {
     memory_status().filter(|m| m.ull_total_phys > 0).map(|m| m.ull_total_phys >> 30)
 }
 
-// upstream #1161, upstream #27 and v1.3.0 (#41, #47). The breakable-glass
-// prepass can hang or crash amdxc64 on RDNA 2 and 4. Offline preparation
-// and live creation must skip the same shader even with a cached blob.
-static GLASS: GlassPolicy = GlassPolicy { device: AtomicU32::new(0), asked: OnceLock::new() };
-
-#[derive(Default)]
-struct GlassPolicy {
-    device: AtomicU32,
-    asked: OnceLock<Option<bool>>,
-}
-
-/// Called for the selected AMD adapter before starting pipeline workers.
-pub(crate) fn set_glass_safe_device(device: u32) {
-    GLASS.device.store(device, Ordering::Relaxed);
-}
-
-fn glass_safe_device(device: u32) -> bool {
-    // Radeon RX display IDs from pciutils/pciids (vendor 1002). Use explicit
-    // IDs because the RX 7600M XT (0x73F0) falls among the older Navi IDs.
-    matches!(
-        device,
-        0x744C // Navi 31
-        | 0x747E // Navi 32
-        | 0x73F0 | 0x7480 | 0x7483 | 0x7499 | 0x749F // Navi 33
-    )
-}
-
-fn glass_override(value: Result<String, std::env::VarError>) -> (Option<bool>, &'static str) {
-    match value.as_deref().map(str::trim) {
-        Ok("1") => (Some(true), "1"),
-        Ok("0") => (Some(false), "0"),
-        Err(std::env::VarError::NotPresent) => (None, "absent"),
-        _ => (None, "invalid"),
-    }
-}
-
-impl GlassPolicy {
-    fn skip(
-        &self,
-        hash: &str,
-        amd: bool,
-        read: impl FnOnce() -> Result<String, std::env::VarError>,
-    ) -> bool {
-        if !amd || !hash.eq_ignore_ascii_case("cad3ecfdcdcf2a7d") {
-            return false;
-        }
-        let device = self.device.load(Ordering::Relaxed);
-        let safe = glass_safe_device(device);
-        // Report what this process actually received on the first glass decision (#1142).
-        let asked = self.asked.get_or_init(|| {
-            let (asked, setting) = glass_override(read());
-            let action = |compile| if compile { "compile" } else { "skip" };
-            tracing::info!(
-                device = format_args!("{device:#06x}"),
-                default = action(safe),
-                BOGDY_AMD_GLASS_PREPASS = setting,
-                effective = action(asked.unwrap_or(safe)),
-                "pipelines: AMD glass prepass policy"
-            );
-            asked
-        });
-        !asked.unwrap_or(safe)
-    }
-}
-
 pub(crate) fn left_out_on_amd(hash: &str) -> bool {
-    GLASS.skip(hash, bogdy_shader::emit::host_is_amd(), || std::env::var("BOGDY_AMD_GLASS_PREPASS"))
+    crate::vendor::policy().skip_glass(hash)
 }
 
 /// The most pipeline workers a PC's physical memory lets compile concurrently
@@ -3106,32 +3266,18 @@ fn default_workers_for(logical: usize, ram_gib: Option<u64>) -> usize {
 
 /// Startup menu-hold burst worker count: up to 100% of logical processors
 /// (capped at 24 and by RAM) while the title waits at its menu; extra workers
-/// past `steady` exit once the hold ends (`upstream`).
+/// past `steady` exit once the hold ends (`bogdycity/bogdy`).
 fn hold_workers_for(logical: usize, ram_gib: Option<u64>) -> usize {
     logical.clamp(2, 24).min(memory_cap(ram_gib)).max(default_workers_for(logical, ram_gib))
 }
 
-/// The AMD worker cap: off unless `BOGDY_AMD_WORKER_CAP` gives a count
-/// (`1`/`on`: 8). The AMD scripts ask for their own count (PREPARE list).
-fn amd_worker_cap() -> Option<usize> {
-    amd_worker_cap_from(std::env::var("BOGDY_AMD_WORKER_CAP").ok().as_deref())
-}
-
-fn amd_worker_cap_from(raw: Option<&str>) -> Option<usize> {
-    match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-        None | Some("" | "0" | "off") => None,
-        Some("1" | "on") => Some(8),
-        Some(n) => n.parse::<usize>().ok().map(|n| n.clamp(1, 32)),
-    }
-}
-
-// With the switch on, an AMD driver compiler that crashes with many jobs in
-// flight gets at most `cap`. Keep explicit overrides and the lower memory caps.
-fn worker_limits(logical: usize, ram_gib: Option<u64>, asked: Option<usize>, amd_cap: Option<usize>) -> (usize, usize) {
+// AMD's driver compiler can crash with more than eight jobs in flight
+// (bogdy #208). Keep explicit overrides and the lower memory caps.
+fn worker_limits(logical: usize, ram_gib: Option<u64>, asked: Option<usize>, cap: Option<usize>) -> (usize, usize) {
     if let Some(n) = asked {
         return (n, n);
     }
-    let cap = amd_cap.unwrap_or(usize::MAX);
+    let cap = cap.unwrap_or(usize::MAX);
     (default_workers_for(logical, ram_gib).min(cap), hold_workers_for(logical, ram_gib).min(cap))
 }
 
@@ -3165,12 +3311,12 @@ fn worker_plan(
     logical: usize,
     ram_gib: Option<u64>,
     asked: Option<usize>,
-    amd: bool,
+    cap: Option<usize>,
     avail_phys: Option<u64>,
     in_world: Option<usize>,
     recover: bool,
 ) -> WorkerPlan {
-    let limits = worker_limits(logical, ram_gib, asked, amd_worker_cap().filter(|_| amd));
+    let limits = worker_limits(logical, ram_gib, asked, cap);
     let (steady, initial) = if asked.is_some() { limits } else { fit_to_free_ram(limits, avail_phys) };
     WorkerPlan {
         // Never let reserve threads raise the retirement threshold.
@@ -3182,7 +3328,8 @@ fn worker_plan(
 
 /// `BOGDY_PIPELINE_WORKERS` (or `BOGDY_PRELOAD_THREADS` / `BOGDY_PRELOAD_CPU`:
 /// `low`, `medium`, `high`, `max`, or a number) overrides both counts.
-fn worker_count() -> WorkerPlan {
+/// Also returns the most workers a warm start may run ([`warm_ceiling`]).
+fn worker_count() -> (WorkerPlan, Option<usize>) {
     let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
     let ram_gib = total_ram_gib();
     let env_val = std::env::var("BOGDY_PIPELINE_WORKERS")
@@ -3203,42 +3350,139 @@ fn worker_count() -> WorkerPlan {
     let recover = startup_active()
         && std::env::var_os("BOGDY_PIPELINE_RECOVERY").is_some_and(|v| v == "1")
         && !QUEUE.lock().unwrap_or_else(|e| e.into_inner()).reserves_retired;
-    let mut plan = worker_plan(logical, ram_gib, asked, bogdy_shader::emit::host_is_amd(), avail_phys, in_world, recover);
-    if asked.is_none() && crate::intel::is_vendor() {
-        let cap = intel_workers_for(ram_gib, crate::intel::is_integrated());
-        plan = WorkerPlan {
-            steady: plan.steady.min(cap),
-            initial: plan.initial.min(cap),
-            spawn: plan.spawn.min(cap),
-        };
-    }
+    let cap = crate::vendor::policy().pipeline_worker_cap;
+    let plan = worker_plan(logical, ram_gib, asked, cap, avail_phys, in_world, recover);
     tracing::info!(
         workers = plan.steady, while_held = plan.initial, logical,
         ram_gib = ?ram_gib, avail_phys_mb = ?avail_phys.map(|b| b >> 20),
         "host pipeline workers: started"
     );
-    plan
+    (plan, warm_ceiling(logical, asked, cap, recover))
 }
 
-/// The most pipeline workers on an Intel card by the PC's memory: Intel's
-/// compiler takes up to ~2 GB a compile (six at once paged a 16 GB PC with a
-/// B580 to a standstill); an integrated GPU gets 2 (larp 1.4, #6463).
-fn intel_workers_for(ram_gib: Option<u64>, integrated: bool) -> usize {
-    match ram_gib {
-        _ if integrated => 2,
-        Some(g) if g <= 16 => 3,
-        Some(g) if g <= 24 => 4,
-        _ => 6,
+/// Free memory budgeted for each warm-start worker. It mostly creates
+/// pipelines from their blobs, without the translation and compile that
+/// [`PHYS_PER_WORKER`] allows for. This still covers the driver's working
+/// set for the one compile it may have begun when the cache proves cold.
+const WARM_BYTES_PER_WORKER: u64 = 1 << 29;
+
+/// Pipelines this run may begin without a usable blob before the warm-start
+/// workers leave. A warm start has next to none. After a driver update every
+/// blob is refused, so the first jobs of the pool already pass this.
+const WARM_UNCACHED_LIMIT: u64 = 8;
+
+/// The most workers a warm start may run: one per logical processor, at
+/// most 24. `None` keeps the pool as planned: the count was asked for, the
+/// vendor policy caps it (bogdy #208), or the opt-in recovery grows it.
+fn warm_ceiling(logical: usize, asked: Option<usize>, cap: Option<usize>, recover: bool) -> Option<usize> {
+    (asked.is_none() && cap.is_none() && !recover).then(|| logical.clamp(2, 24))
+}
+
+/// Pipelines begun without a usable blob so far. Counted before the compile,
+/// unlike [`super::blobs::MADE`], so a round of long compiles shows at once.
+fn uncached_creations() -> u64 {
+    let cache = super::blobs::cache_summary();
+    cache.no_entry + cache.damaged + cache.refused
+}
+
+fn startup_cache_cold(uncached: u64) -> bool {
+    uncached > WARM_UNCACHED_LIMIT
+}
+
+/// The pool [`workers`] started.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Pool {
+    plan: WorkerPlan,
+    ceiling: Option<usize>,
+    started: usize,
+    prebind: bool,
+}
+
+impl Pool {
+    /// The worker count for a warm start, never under those started. The
+    /// free `headroom` (physical or commit, the tighter) first keeps
+    /// [`PHYS_PER_WORKER`] for each worker already running and
+    /// [`RESUME_BYTES`] clear of the memory throttle. Only the rest is
+    /// shared out, so a 16 GB PC gains few workers or none.
+    fn warm_target(&self, holding: bool, uncached: u64, headroom: Option<u64>) -> usize {
+        let (Some(ceiling), Some(headroom)) = (self.ceiling, headroom) else { return self.started };
+        // A failed spawn is no reason to start more threads.
+        if !holding || self.started != self.plan.spawn || startup_cache_cold(uncached) {
+            return self.started;
+        }
+        let kept = self.started as u64 * PHYS_PER_WORKER + RESUME_BYTES;
+        let extra = usize::try_from(headroom.saturating_sub(kept) / WARM_BYTES_PER_WORKER).unwrap_or(usize::MAX);
+        self.started.saturating_add(extra).min(ceiling).max(self.started)
     }
 }
 
-#[cfg(test)]
-#[test]
-fn intel_workers_follow_the_pcs_memory() {
-    assert_eq!(intel_workers_for(Some(16), false), 3);
-    assert_eq!(intel_workers_for(Some(24), false), 4);
-    assert_eq!(intel_workers_for(None, false), 6);
-    assert_eq!(intel_workers_for(Some(64), true), 2);
+/// The pool's start and the warm manifest's load happen on different threads
+/// in either order. One lock holds both, so whichever comes second, and only
+/// that one, adds the warm-start workers.
+struct WarmStart {
+    pool: Option<Pool>,
+    manifest: bool,
+    taken: bool,
+}
+
+impl WarmStart {
+    const fn new() -> Self {
+        Self { pool: None, manifest: false, taken: false }
+    }
+
+    fn pool_started(&mut self, pool: Pool) -> Option<Pool> {
+        self.pool = Some(pool);
+        self.take()
+    }
+
+    fn manifest_loaded(&mut self) -> Option<Pool> {
+        self.manifest = true;
+        self.take()
+    }
+
+    fn take(&mut self) -> Option<Pool> {
+        if self.taken || !self.manifest {
+            return None;
+        }
+        let pool = self.pool?;
+        self.taken = true;
+        Some(pool)
+    }
+}
+
+static WARM_START: Mutex<WarmStart> = Mutex::new(WarmStart::new());
+
+/// The warm manifest has entries (`super::manifest::load`). The startup queue
+/// is then mostly blob loads, while the RAM caps on the pool are sized for
+/// compiles (#244), so more workers drain it sooner. They stop at the
+/// render-phase fence or with the startup hold ([`Queue::retire_worker`]),
+/// pause under memory pressure like the others ([`next`]), and leave if the
+/// cache proves cold ([`Queue::retire_warm_worker`]).
+pub(super) fn warm_manifest_loaded() {
+    let pool = WARM_START.lock().unwrap_or_else(|e| e.into_inner()).manifest_loaded();
+    if let Some(pool) = pool {
+        add_warm_start_workers(pool);
+    }
+}
+
+/// Called without `WARM_START` held.
+fn add_warm_start_workers(pool: Pool) {
+    // A phase that ends after this check retires them on their first poll.
+    let holding = startup_active() && !QUEUE.lock().unwrap_or_else(|e| e.into_inner()).reserves_retired;
+    let headroom = avail_memory_headroom().map(|(commit, phys)| commit.min(phys));
+    let target = pool.warm_target(holding, uncached_creations(), headroom);
+    let mut workers = pool.started;
+    while workers < target && spawn_worker(workers, pool.plan, pool.prebind, true).is_some() {
+        workers += 1;
+    }
+    if workers > pool.started {
+        tracing::info!(
+            added = workers - pool.started,
+            workers,
+            headroom_mb = ?headroom.map(|b| b >> 20),
+            "host pipeline workers: warm start, more until the startup queue is drained"
+        );
+    }
 }
 
 /// Tightest of Windows virtual commit headroom (`ullAvailPageFile`) and
@@ -3596,45 +3840,16 @@ fn workers() -> bool {
         // or manifest loading has probed the adapter.
         let _ = crate::host::host();
         crate::drivercache::start();
-        let plan = worker_count();
-        let prebind_on_worker = prebind::enabled();
+        let (plan, ceiling) = worker_count();
+        // A warm start can add workers up to `ceiling`. Each needs a slot.
+        PIPELINE_WORKER_SLOTS.get_or_init(|| {
+            (0..plan.spawn.max(ceiling.unwrap_or(0))).map(|_| WorkerSlot::new()).collect()
+        });
+        let prebind = prebind::enabled();
         for _ in 0..plan.spawn {
             // Failed spawns must not leave a hole at worker zero, the only
             // worker guaranteed to drain under critical memory pressure.
-            let i = started;
-            WORKERS.fetch_add(1, Ordering::Relaxed);
-            let spawned = super::worker_builder()
-                .name(format!("bogdy-pipelines-{i}"))
-                .spawn(move || {
-                    crate::host::disable_thread_power_throttling();
-                    // Its blobs wait for room in the writers' queue; a
-                    // title thread's do not (`super::blobs::queue`).
-                    super::blobs::waits_for_room();
-                    let mut current_bulk = None;
-                    sync_worker_priority(bulk_building(), &mut current_bulk);
-                    loop {
-                        if leaves(i, plan.steady, startup_active()) {
-                            QUEUE.lock().unwrap_or_else(|e| e.into_inner()).done(i);
-                            WORKERS.fetch_sub(1, Ordering::Relaxed);
-                            return;
-                        }
-                        let bulk = bulk_building();
-                        sync_worker_priority(bulk, &mut current_bulk);
-                        if !bulk {
-                            sync_driver_compiler_priority(false);
-                        }
-                        let asked = Instant::now();
-                        let Some(p) = next(i, &plan) else {
-                            WORKERS.fetch_sub(1, Ordering::Relaxed);
-                            return;
-                        };
-                        worker_makes(&p, asked, |p| p.make(prebind_on_worker));
-                    }
-                });
-            if let Err(e) = spawned {
-                WORKERS.fetch_sub(1, Ordering::Relaxed);
-                tracing::warn!(error = %e, "host pipeline workers: one not started");
-            } else {
+            if spawn_worker(started, plan, prebind, false).is_some() {
                 started += 1;
             }
         }
@@ -3643,8 +3858,57 @@ fn workers() -> bool {
         if plan.spawn > plan.initial {
             QUEUE.lock().unwrap_or_else(|e| e.into_inner()).finish_spawning(plan.initial, started);
         }
+        let pool = Pool { plan, ceiling, started, prebind };
+        let warm = WARM_START.lock().unwrap_or_else(|e| e.into_inner()).pool_started(pool);
+        if let Some(pool) = warm {
+            add_warm_start_workers(pool);
+        }
         started != 0
     })
+}
+
+/// Starts pipeline worker `i`, whose slot exists. `warm_extra`: one of
+/// [`add_warm_start_workers`].
+fn spawn_worker(
+    i: usize, plan: WorkerPlan, prebind_on_worker: bool, warm_extra: bool,
+) -> Option<std::thread::JoinHandle<()>> {
+    WORKERS.fetch_add(1, Ordering::Relaxed);
+    let spawned = super::worker_builder()
+        .name(format!("bogdy-pipelines-{i}"))
+        .spawn(move || {
+            crate::host::disable_thread_power_throttling();
+            // Its blobs wait for room in the writers' queue; a
+            // title thread's do not (`super::blobs::queue`).
+            super::blobs::waits_for_room();
+            let _registration = PIPELINE_WORKER_SLOTS.get().unwrap()[i].register_current_thread();
+            let mut current_bulk = None;
+            sync_worker_priority(bulk_building(), &mut current_bulk);
+            loop {
+                if leaves(i, plan.steady, startup_active()) {
+                    QUEUE.lock().unwrap_or_else(|e| e.into_inner()).done(i);
+                    WORKERS.fetch_sub(1, Ordering::Relaxed);
+                    return;
+                }
+                let bulk = bulk_building();
+                sync_worker_priority(bulk, &mut current_bulk);
+                if !bulk {
+                    sync_driver_compiler_priority(false);
+                }
+                let asked = Instant::now();
+                let Some(mut job) = next(i, &plan, warm_extra, &mut current_bulk) else {
+                    WORKERS.fetch_sub(1, Ordering::Relaxed);
+                    return;
+                };
+                job.prepare();
+                worker_makes(&job.p, asked, |p| p.make(prebind_on_worker));
+            }
+        });
+    spawned
+        .inspect_err(|e| {
+            WORKERS.fetch_sub(1, Ordering::Relaxed);
+            tracing::warn!(error = %e, "host pipeline workers: one not started");
+        })
+        .ok()
 }
 
 /// A worker makes `p`, which it asked for at `asked` ([`next`]), and counts
@@ -3711,6 +3975,102 @@ fn say_drained() {
 mod tests {
     use super::*;
 
+    #[test]
+    fn budget_wait_reports_full_elapsed_once_on_completion_and_timeout() {
+        let left = Duration::from_micros(500);
+        for (elapsed_us, charged_us) in [(123, 123), (500, 500), (701, 500)] {
+            let mut recorded = Vec::new();
+            let charged = account_budget_wait(Duration::from_micros(elapsed_us), left, |slot, us| {
+                recorded.push((slot, us));
+            });
+            assert_eq!(recorded, [(crate::host::HITCH_PSO_WAIT, elapsed_us)]);
+            assert_eq!(charged, Duration::from_micros(charged_us));
+        }
+    }
+
+    #[test]
+    fn world_wait_is_bounded_and_marks_slow() {
+        let p = Arc::new(Pending::new(vec![test_shader("pixel", "0123456789abcdef")], None));
+        assert_eq!(worker_wait_limit(&p, false), Some(Duration::from_secs(4)));
+        let bound = Duration::from_millis(50);
+        let started = Instant::now();
+        wait_for_worker(&p, 42, started, Some(bound));
+        assert!(started.elapsed() >= bound);
+        assert!(p.slow.load(Ordering::Relaxed));
+        assert!(p.made.get().is_none());
+        // A second request must leave the slow job for a worker, even if
+        // it could otherwise be claimed for synchronous compilation.
+        p.queue_state.store(REQUESTED, Ordering::Relaxed);
+        wait_until_ready(&p, 43);
+        assert_eq!(p.queue_state.load(Ordering::Relaxed), REQUESTED);
+        assert!(p.made.get().is_none());
+
+        let compute = Pending::new(vec![test_shader("compute", "0123456789abcdef")], None);
+        assert_eq!(worker_wait_limit(&compute, false), Some(Duration::from_secs(10)));
+        wait_for_worker(&compute, 44, Instant::now(), Some(Duration::ZERO));
+        assert!(compute.slow.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn cull_wait_is_unbounded_in_world() {
+        for stage in ["pixel", "compute"] {
+            let mut shader = test_shader(stage, "0123456789abcdef");
+            Arc::get_mut(&mut shader).unwrap().cull = true;
+            let p = Pending::new(vec![shader], None);
+            assert_eq!(worker_wait_limit(&p, false), None);
+        }
+    }
+
+    #[test]
+    fn startup_wait_is_unbounded() {
+        let p = Pending::new(Vec::new(), None);
+        let phases = PhasePreloads::default();
+        phases.during(|| {
+            let limit = worker_wait_limit(&p, phases.enabled(false));
+            assert_eq!(limit, None);
+            // The waiter must stay until publication, even after a spurious wake.
+            std::thread::scope(|scope| {
+                let waiter = scope.spawn(|| {
+                    let now = Instant::now();
+                    let started = now.checked_sub(Duration::from_secs(11)).unwrap_or(now);
+                    wait_for_worker(&p, 7, started, limit);
+                });
+                std::thread::sleep(Duration::from_millis(50));
+                notify_done();
+                std::thread::sleep(Duration::from_millis(50));
+                let returned_early = waiter.is_finished();
+                assert!(p.made.set(None).is_ok());
+                notify_done();
+                waiter.join().unwrap();
+                assert!(!returned_early);
+                assert!(!p.slow.load(Ordering::Relaxed));
+            });
+        });
+    }
+
+    #[test]
+    fn long_compile_requires_one_continuous_job() {
+        let starts = CompileStarts::default();
+        let t = Instant::now();
+        let first = starts.begin(t);
+        let second = starts.begin(t + Duration::from_millis(600));
+        drop(first);
+        assert!(!starts.has_long_compile(t + Duration::from_millis(1200)));
+        let third = starts.begin(t + Duration::from_millis(1300));
+        assert!(starts.has_long_compile(t + Duration::from_millis(1600)));
+        drop(second);
+        assert!(!starts.has_long_compile(t + Duration::from_millis(1600)));
+        drop(third);
+        assert!(!starts.has_long_compile(t + Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn warning_schedule() {
+        let mut next = FIRST_WARNING;
+        let warnings: Vec<_> = (0..=41).filter(|&s| warning_due(Duration::from_secs(s), &mut next)).collect();
+        assert_eq!(warnings, [5, 10, 20, 40]);
+    }
+
     #[cfg(feature = "diagnostics")]
     #[test]
     fn drop_evidence_distinguishes_preload_admission_from_tier_and_prior_warming() {
@@ -3754,56 +4114,90 @@ mod tests {
         assert_eq!(worker_limits(32, Some(128), None, None), (24, 24));
         assert_eq!(worker_limits(32, Some(16), None, Some(8)), (4, 4));
         assert_eq!(worker_limits(32, Some(128), Some(12), Some(8)), (12, 12));
-        assert_eq!(amd_worker_cap_from(None), None);
-        assert_eq!(amd_worker_cap_from(Some("0")), None);
-        assert_eq!(amd_worker_cap_from(Some("on")), Some(8));
-        assert_eq!(amd_worker_cap_from(Some("6")), Some(6));
-    }
-
-    #[test]
-    fn glass_prepass_defaults_to_known_rdna3_devices() {
-        for id in [0x744C, 0x747E, 0x73F0, 0x7480, 0x7483, 0x7499, 0x749F] {
-            assert!(glass_safe_device(id), "{id:#06x}");
-        }
-        // Navi 21–24 were previously enabled. The compiler can hang during preparation.
-        for id in [0x73A5, 0x73AF, 0x73BF, 0x73DF, 0x73EF, 0x73FF, 0x7424, 0x743F] {
-            let policy = GlassPolicy::default();
-            policy.device.store(id, Ordering::Relaxed);
-            assert!(
-                policy.skip("cad3ecfdcdcf2a7d", true, || Err(std::env::VarError::NotPresent)),
-                "{id:#06x}"
-            );
-        }
-        // Unset, APU, RDNA 1, USB, Instinct, unknown, RX 9070 and RX 9060.
-        for id in [0, 0x164E, 0x731F, 0x73A4, 0x7408, 0x74A1, 0x74FF, 0x7550, 0x7590] {
-            assert!(!glass_safe_device(id), "{id:#06x}");
-        }
-    }
-
-    #[test]
-    fn glass_prepass_overrides_only_affect_the_amd_glass_shader() {
-        let glass = "CAD3ECFDCDCF2A7D";
-        for (device, default_skip) in [(0x73df, true), (0x73f0, false), (0x7550, true)] {
-            for (value, label, skip) in [
-                (Err(std::env::VarError::NotPresent), "absent", default_skip),
-                (Err(std::env::VarError::NotUnicode("bad".into())), "invalid", default_skip),
-                (Ok("".into()), "invalid", default_skip),
-                (Ok("true".into()), "invalid", default_skip),
-                (Ok(" 0 ".into()), "0", true),
-                (Ok(" 1 ".into()), "1", false),
-            ] {
-                assert_eq!(glass_override(value.clone()).1, label);
-                let policy = GlassPolicy::default();
-                policy.device.store(device, Ordering::Relaxed);
-                assert!(!policy.skip(glass, false, || panic!("non-AMD")));
-                assert!(!policy.skip("cad3ecfdcdcf2a7e", true, || panic!("unrelated shader")));
-                assert_eq!(policy.skip(glass, true, || value), skip);
-                assert_eq!(policy.skip("cad3ecfdcdcf2a7d", true, || panic!("read twice")), skip);
-            }
-        }
     }
 
     const GIB: u64 = 1 << 30;
+
+    #[test]
+    fn requested_jobs_run_normal_and_only_the_matching_owner_inherits_priority() {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadPriority};
+        std::thread::spawn(|| {
+            // SAFETY: querying this test thread synchronously.
+            let priority = || unsafe { GetThreadPriority(GetCurrentThread()) };
+            let slots = [WorkerSlot::new(), WorkerSlot::new()];
+            let _registered = slots[1].register_current_thread();
+            let mut current = Some(false);
+            assert!(set_compile_priority(-1));
+            let mut queue = Queue::new();
+            for requested in [false, true] {
+                let p = Arc::new(Pending::new(Vec::new(), None));
+                queue.push(&p, if requested { REQUESTED } else { QUEUED });
+                let (p, from_requested) = queue.pop_any(1).unwrap();
+                assert_eq!(requested, from_requested);
+                let mut guard = PipelineOwnerGuard::begin(p.clone(), &slots[1], 1, requested, false, &mut current);
+                guard.prepare();
+                assert_eq!(priority(), if requested { 0 } else { -1 });
+                assert!(!claim(&p));
+                std::thread::scope(|s| {
+                    s.spawn(|| donate_priority(&p, &slots, 1)).join().unwrap();
+                });
+                assert_eq!(priority(), 1);
+                guard.prepare();
+                assert_eq!(priority(), 1);
+                drop(guard);
+                assert_eq!(current, None);
+                assert_eq!(priority(), -1);
+                assert_eq!(p.owner.load(Ordering::Acquire), 0);
+            }
+        }).join().unwrap();
+    }
+
+    #[test]
+    fn donation_before_bulk_prepare_does_not_leave_gameplay_at_normal_priority() {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadPriority};
+        std::thread::spawn(|| {
+            let slots = [WorkerSlot::new()];
+            let _registered = slots[0].register_current_thread();
+            let mut current = Some(false);
+            assert!(set_compile_priority(-1));
+            let p = Arc::new(Pending::new(Vec::new(), None));
+            let mut job = PipelineOwnerGuard::begin(p.clone(), &slots[0], 0, false, true, &mut current);
+            donate_priority(&p, &slots, 1);
+            job.prepare();
+            drop(job);
+            assert_eq!(current, None);
+            sync_worker_priority(false, &mut current);
+            // SAFETY: synchronous query of the test thread.
+            assert_eq!(unsafe { GetThreadPriority(GetCurrentThread()) }, -1);
+        }).join().unwrap();
+    }
+
+    #[test]
+    fn a_finishing_pipeline_rejects_late_donations_and_keeps_its_successor() {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadPriority};
+        std::thread::spawn(|| {
+            let slots = [WorkerSlot::new(), WorkerSlot::new()];
+            let _registered = slots[0].register_current_thread();
+            assert!(set_compile_priority(-1));
+            let p = Arc::new(Pending::new(Vec::new(), None));
+            std::thread::scope(|s| {
+                let booster = s.spawn(|| {
+                    for _ in 0..2000 { donate_priority(&p, &slots, 1); }
+                });
+                let (mut a, mut b) = (None, None);
+                for _ in 0..200 {
+                    let first = PipelineOwnerGuard::begin(p.clone(), &slots[0], 0, false, false, &mut a);
+                    let next = PipelineOwnerGuard::begin(p.clone(), &slots[1], 1, false, false, &mut b);
+                    drop(first);
+                    assert_eq!(p.owner.load(Ordering::Acquire), next.token);
+                    drop(next);
+                }
+                booster.join().unwrap();
+            });
+            // SAFETY: synchronous query of the test thread after both owners finished.
+            assert_eq!(unsafe { GetThreadPriority(GetCurrentThread()) }, -1);
+        }).join().unwrap();
+    }
 
     #[cfg(panic = "unwind")]
     #[test]
@@ -3851,6 +4245,120 @@ mod tests {
         assert_eq!(WAITING.load(Ordering::Relaxed), 0);
         assert_eq!(BUSY.load(Ordering::Relaxed), 0);
         assert_eq!(FINISHED.load(Ordering::Relaxed), before + 2);
+    }
+
+    #[test]
+    fn pipeline_banner_uses_only_measured_activity() {
+        let empty = ProgressCounts::default();
+        let loading = "Loading shaders from the cache";
+        let preparing = "Preparing shaders";
+        let compiling = "Compiling shaders";
+        let missing = "Compiling missing shaders";
+        for (counts, headline, detail) in [
+            (empty, preparing, None), // First long job, no result yet.
+            (ProgressCounts { passes: 4, ..empty }, preparing, None), // Includes manifest skips.
+            (ProgressCounts { loads: 2, ..empty }, preparing, None), // Writer queue only.
+            (ProgressCounts { hits: 1, ..empty }, loading, None),
+            (ProgressCounts { loads: 1, disk: 1, ..empty }, loading, None),
+            (ProgressCounts { hits: 1, makes: 1, ..empty }, loading, Some(preparing)),
+            (ProgressCounts { misses: 1, ..empty }, compiling, None),
+            (ProgressCounts { misses: 1, makes: 1, ..empty }, compiling, None),
+            (ProgressCounts { misses: 1, hits: 1, ..empty }, loading, Some(missing)),
+            (ProgressCounts { misses: 1, disk: 1, loads: 2, makes: 1, ..empty }, loading, Some(missing)),
+            // No cache, damaged bytes or a rejected blob followed by a successful make.
+            (ProgressCounts { makes: 1, ..empty }, preparing, None),
+        ] {
+            let mut window = ProgressWindow::new(empty);
+            let text = window.tick(counts, 10, 10, true);
+            assert_eq!(text, ProgressText { headline, detail, meter: true });
+        }
+        let mut window = ProgressWindow::new(empty);
+        let checking = ProgressText { headline: "Checking the shader cache", detail: None, meter: false };
+        for (of, listing) in [(0, true), (0, false), (10, true)] {
+            assert_eq!(window.tick(empty, 0, of, listing), checking);
+            assert!(matches!(progress_panel(checking, of, of, None), bogdy_overlay::Notice::Progress {
+                done: None, detail: None, warning: None, ..
+            }));
+        }
+        assert_eq!(
+            window.tick(ProgressCounts { misses: 1, ..empty }, 0, 10, false),
+            ProgressText { headline: "Finishing up", detail: None, meter: true }
+        );
+    }
+
+    #[test]
+    fn pipeline_banner_mixes_two_ticks_then_expires_at_equal_counts() {
+        let baseline = ProgressCounts { hits: 30, misses: 11, ..Default::default() };
+        let mut window = ProgressWindow::new(baseline);
+        let cold = ProgressCounts { misses: 12, ..baseline };
+        let warm = ProgressCounts { hits: 31, ..cold };
+        let first = window.tick(cold, 4, 12, false);
+        assert_eq!(first.headline, "Compiling shaders");
+        let mixed = window.tick(warm, 4, 12, false);
+        assert_eq!(mixed.headline, "Loading shaders from the cache");
+        assert_eq!(mixed.detail, Some("Compiling missing shaders"));
+        let loading = window.tick(warm, 4, 12, false);
+        assert_eq!(loading.headline, mixed.headline);
+        assert_eq!(loading.detail, None);
+        assert_ne!(loading, mixed);
+        let stale = window.tick(warm, 4, 12, false);
+        assert_eq!(stale.headline, "Preparing shaders");
+        assert_eq!(stale.detail, None);
+    }
+
+    #[test]
+    fn pipeline_banner_resets_at_empty_samples_even_while_hidden() {
+        let mut window = ProgressWindow::new(ProgressCounts::default());
+        let cold = ProgressCounts { misses: 1, ..Default::default() };
+        assert_eq!(window.tick(cold, 2, 2, false).headline, "Compiling shaders");
+        assert!(!pipeline_banner_visible("startup", true, false, false, 0, 2));
+        window.tick(cold, 0, 2, false);
+        let second = ProgressCounts { hits: 1, ..cold };
+        let text = window.tick(second, 1, 1, false);
+        assert_eq!(text.headline, "Loading shaders from the cache");
+        assert_eq!(text.detail, None);
+        assert!(pipeline_banner_visible("startup", false, false, true, 1, 1));
+    }
+
+    #[test]
+    fn warm_startup_never_claims_fresh_compilation_without_shader_misses() {
+        let mut counts = ProgressCounts::default();
+        let mut window = ProgressWindow::new(counts);
+        for tick in 0..20 {
+            counts.hits += u64::from(tick % 2 == 0);
+            counts.loads += 1;
+            counts.disk += u64::from(tick % 3 == 0);
+            counts.makes += u64::from(tick % 5 == 0);
+            counts.passes += 7;
+            let text = window.tick(counts, 20 - tick, 20, false);
+            assert!(!text.headline.contains("Compiling"));
+            assert!(text.detail.is_none_or(|line| !line.contains("Compiling")));
+        }
+        assert_eq!(counts.misses, 0);
+        // Counter resets and independently sampled disk and total loads saturate.
+        assert_eq!(ProgressCounts::default().since(counts), Activity::default());
+        let skew = ProgressCounts { disk: counts.disk + 1, ..counts };
+        assert_eq!(skew.since(counts), Activity { loading: true, work: ProgressWork::Unknown });
+        let queued = ProgressCounts { loads: counts.loads + 1, ..counts };
+        assert_eq!(queued.since(counts), Activity { loading: false, work: ProgressWork::Preparing });
+    }
+
+    #[test]
+    fn pipeline_banner_keeps_exact_counts_with_the_detail() {
+        let text = ProgressText {
+            headline: "Loading shaders from the cache",
+            detail: Some("Compiling missing shaders"),
+            meter: true,
+        };
+        for (made, of) in [(0, 0), (123_456, 654_321), (u64::MAX, u64::MAX)] {
+            let notice = progress_panel(text, made, of, None);
+            assert_eq!(notice, bogdy_overlay::Notice::Progress {
+                headline: text.headline.into(),
+                detail: text.detail.map(str::to_owned),
+                done: (of != 0).then_some((made, of)),
+                warning: None,
+            });
+        }
     }
 
     #[test]
@@ -3985,6 +4493,31 @@ mod tests {
     }
 
     #[test]
+    fn deferred_creation_and_replay_leave_quad_and_racing_demand_requestable() {
+        let base = Arc::new(Pending::new(vec![test_shader("pixel", "0123456789abcdef")], None));
+        let quad = Pending::quad_of(&base);
+        let suspect = u128::from_str_radix(base.key(), 16).unwrap();
+        let defer = |key| key == suspect;
+        for _ in 0..2 {
+            assert!(!admit_preload(&base, true, defer));
+            assert!(admit_preload(&quad, true, defer));
+        }
+        assert!(admit_preload(&base, false, |_| unreachable!()));
+        assert_eq!(base.pending_state(), None);
+        assert!(base.made.get().is_none() && !base.warmed.load(Ordering::Relaxed));
+        let mut queue = Queue::new();
+        assert!(!admit_preload(&base, true, |key| {
+            base.asked.store(0, Ordering::Relaxed);
+            assert_eq!(queue.push(&base, REQUESTED), Some(true));
+            defer(key)
+        }));
+        assert!(Arc::ptr_eq(&queue.pop(0).unwrap(), &base));
+        assert!(queue.pop(0).is_none());
+        assert!(!base.release_if_unasked());
+        assert!(claim_without_workers(&quad, REQUESTED));
+    }
+
+    #[test]
     fn replay_and_title_creation_share_one_queue_entry_until_a_draw() {
         let mut queue = Queue::new();
         let p = Arc::new(Pending::new(Vec::new(), None));
@@ -4013,15 +4546,6 @@ mod tests {
                 assert_eq!(notified(REQUESTED), bulk || worker < 3);
             }
         }
-    }
-
-    #[test]
-    fn keep_quad_all_maps_to_full_retention_on_amd_only() {
-        let s = |v: &str| Some(v.to_owned());
-        assert_eq!(keep_graphics_raw(None, s("all"), true).as_deref(), Some("all"));
-        assert_eq!(keep_graphics_raw(None, s("all"), false), None);
-        assert_eq!(keep_graphics_raw(None, s("drawn"), true), None);
-        assert_eq!(keep_graphics_raw(s("base"), s("all"), true).as_deref(), Some("base"));
     }
 
     #[test]
@@ -4101,6 +4625,168 @@ mod tests {
             unreplaced: OnceLock::new(),
             quad: OnceLock::new(),
         })
+    }
+
+    #[test]
+    fn skipped_hash_lookup_matches_the_uncached_selection() {
+        let hash = "abcdef0123456789";
+        let mut shaders = [test_shader("pixel", hash)];
+        let hashes = super::super::parse_skip_hashes(" ABCDEF0123456789, bad ");
+        assert_eq!(super::super::find_skipped(&shaders, &[]), None);
+        assert_eq!(super::super::find_skipped(&shaders, &hashes), Some(hash));
+        Arc::get_mut(&mut shaders[0]).unwrap().cull = true;
+        assert_eq!(super::super::find_skipped(&shaders, &hashes), None);
+        let configured = std::env::var("BOGDY_SKIP_PIPELINES").unwrap_or_default();
+        let configured = super::super::parse_skip_hashes(&configured);
+        let shaders = [test_shader("pixel", hash)];
+        for _ in 0..2 {
+            assert_eq!(super::super::skipped_shader(&shaders), super::super::find_skipped(&shaders, &configured));
+        }
+    }
+
+    #[test]
+    fn shared_terminal_failure_is_cached_only_after_first_request() {
+        let p = shared(Pending::new(vec![test_shader("compute", "ee0055ab502f8dd3")], None));
+        assert!(p.made.set(None).is_ok());
+        assert!(peek(&p).is_none());
+        assert!(p.drawn.get().is_none());
+        assert_eq!(p.asked.load(Ordering::Relaxed), u64::MAX);
+        assert!(ready(&p).is_none());
+        let frame = p.asked.load(Ordering::Relaxed);
+        assert_ne!(frame, u64::MAX);
+        assert_eq!(p.drawn.get().is_some(), super::super::hot_flags_cache());
+        assert!(ready(&p).is_none());
+        assert_eq!(p.asked.load(Ordering::Relaxed), frame);
+    }
+
+    #[test]
+    fn pipeline_ids_distinguish_equal_names_without_owning_them() {
+        use crate::pipeline::{pipeline_id, pipeline_name};
+        let base: Arc<str> = Arc::from("[vertex abc]");
+        let quad: Arc<str> = Arc::from(base.as_ref());
+        let id = pipeline_id(&base);
+        assert_eq!(id, pipeline_id(&base.clone()));
+        assert_ne!(id, pipeline_id(&quad));
+        index_pipeline_name(&base);
+        index_pipeline_name(&quad);
+        assert!(Arc::ptr_eq(&pipeline_name(id).unwrap(), &base));
+        assert!(Arc::ptr_eq(&pipeline_name(pipeline_id(&quad)).unwrap(), &quad));
+        assert_eq!(Arc::strong_count(&base), 1);
+        drop(base);
+        assert!(pipeline_name(id).is_none());
+        assert!(pipeline_name(0).is_none());
+    }
+
+    #[test]
+    fn lazy_replay_can_select_the_recorded_transition_before_its_first_draw() {
+        use super::super::created::{Record, replay_record};
+        let mesh = test_shader("mesh", "308fb94acd6bff45");
+        let mut base = Record::new(true);
+        base.shader(&mesh);
+        let mut material = Record::new(true);
+        material.shader(&mesh);
+        material.shader(&test_shader("pixel", "84115dd138edbac6"));
+        let records = || vec![replay_record(&material), replay_record(&base)];
+        let empty = HashSet::new();
+        let mut list = records();
+        select_lazy(&mut list, None, &empty, false);
+        assert!(list.is_empty());
+        let mut list = records();
+        select_lazy(&mut list, None, &empty, true);
+        assert_eq!(list.len(), 1);
+        let live = Pending::new(vec![mesh.clone()], Some(Arc::new(GraphicsState::default())));
+        assert_eq!(list[0].key(), live.key());
+        let mut list = records();
+        let drawn = HashSet::from([list[0].key()]);
+        select_lazy(&mut list, Some((&drawn, &empty)), &empty, true);
+        assert_eq!(list.len(), 2);
+    }
+
+    #[test]
+    fn transition_stages_require_the_exact_material_or_zero_target_mesh() {
+        let mesh = ("mesh", "308fb94acd6bff45");
+        let other = ("mesh", "87558b78c7580ac2");
+        let vertex = ("vertex", "0260409b066ffdbe");
+        let pixel = ("pixel", "cf9264a021fd83a4");
+        let matches = |stages: &[(&str, &str)]| cut_limit(stages.iter().copied(), || true) > 0;
+        assert!(matches(&[mesh]) && matches(&[other]));
+        assert_eq!(cut_limit([mesh].into_iter(), || false), 0);
+        assert!(!matches(&[("vertex", mesh.1)]));
+        assert!(!matches(&[mesh, pixel]));
+        assert!(matches(&[vertex, pixel]) && matches(&[pixel, vertex]));
+        assert!(!matches(&[("mesh", vertex.1), pixel]));
+        assert!(!matches(&[vertex, ("pixel", "84115dd138edbac6")]));
+        assert!(!matches(&[vertex, pixel, mesh]));
+    }
+
+    #[test]
+    fn lazy_transition_uses_one_base_slot_and_preserves_draw_history() {
+        let mesh = || Arc::new(Pending::new(
+            vec![test_shader("mesh", "308fb94acd6bff45")],
+            Some(Arc::new(GraphicsState::default())),
+        ));
+        let count = AtomicUsize::new(CUT_LIMIT - 1);
+        let p = mesh();
+        assert_eq!(p.preload_tier(), TIER_NO_DEPTH_SHADOW);
+        assert!(!preload_on_creation(true, false, p.preload_tier()));
+        mark_prediction(&p, true, false, false, &count);
+        mark_prediction(&p, false, true, false, &count);
+        assert_eq!(p.preload_tier(), TIER_NO_DEPTH_SHADOW);
+        let other = Pending::new(vec![test_shader("mesh", "87558b78c7580ac2")], None);
+        mark_prediction(&other, true, true, false, &count);
+        assert_ne!(other.preload_tier(), TIER_PREDICTED);
+        mark_prediction(&p, true, true, false, &count);
+        mark_prediction(&p, true, true, false, &count);
+        assert_eq!(count.load(Ordering::Relaxed), CUT_LIMIT);
+        assert_eq!(p.preload_tier(), TIER_PREDICTED);
+        assert!(preload_on_creation(true, false, p.preload_tier()));
+        let excess = mesh();
+        mark_prediction(&excess, true, true, false, &count);
+        assert_ne!(excess.preload_tier(), TIER_PREDICTED);
+        let quad = Pending::quad_of(&p);
+        mark_prediction(&quad, true, true, true, &AtomicUsize::new(0));
+        assert_eq!(quad.preload_tier(), TIER_NONE);
+        p.mark_preload_drawn();
+        mark_prediction(&p, true, true, true, &AtomicUsize::new(0));
+        assert_eq!(p.preload_tier(), TIER_DRAWN);
+    }
+
+    #[test]
+    fn predictions_need_both_ram_limits_and_the_cards_streaming_reserve() {
+        let floor = PRELOAD_UNSEEN_FLOOR_BYTES;
+        let ram = Some((floor, floor));
+        let mut card = crate::cardmem::Figures { budget: 8 * GIB, system: 8 * GIB, used: 0 };
+        card.used = card.target() - card.reserve();
+        assert!(prediction_room(ram, Some(card)));
+        assert!(!prediction_room(None, Some(card)));
+        assert!(!prediction_room(ram, None));
+        assert!(!prediction_room(Some((floor - 1, floor)), Some(card)));
+        assert!(!prediction_room(Some((floor, floor - 1)), Some(card)));
+        card.used += 1;
+        assert!(!prediction_room(ram, Some(card)));
+        use PreloadNoDepthMode::*;
+        assert_eq!(preload_floor_for(Auto, TIER_PREDICTED), Some(floor));
+        for mode in [Off, Drawn, All, Force] {
+            assert_eq!(preload_floor_for(mode, TIER_PREDICTED), None);
+        }
+    }
+
+    #[test]
+    fn refused_sibling_remains_requestable_without_claiming_a_warm_blob() {
+        let p = Arc::new(Pending::new(vec![test_shader("pixel", "0123456789abcdef")], None));
+        mark_prediction(&p, true, false, true, &AtomicUsize::new(0));
+        let mut queue = Queue::new();
+        assert_eq!(queue.push(&p, QUEUED), Some(true));
+        assert_eq!(queue.preload_other.len(), 1);
+        assert!(queue.preload_drawn.is_empty());
+        assert!(Arc::ptr_eq(&queue.pop(0).unwrap(), &p));
+        assert!(p.release_unasked(false));
+        assert!(!p.warmed.load(Ordering::Relaxed));
+        p.asked.store(1951, Ordering::Relaxed);
+        assert_eq!(queue.push(&p, REQUESTED), Some(true));
+        assert!(Arc::ptr_eq(&queue.pop(0).unwrap(), &p));
+        assert!(!p.release_unasked(false));
+        assert_eq!(p.queue_state.load(Ordering::Relaxed), MAKING);
     }
 
     #[test]
@@ -4256,7 +4942,7 @@ mod tests {
     #[test]
     fn startup_recovery_respects_overrides_and_fitted_retirement() {
         let plan = |asked, in_world, recover| {
-            worker_plan(12, Some(31), asked, false, Some(5 * GIB), in_world, recover)
+            worker_plan(12, Some(31), asked, None, Some(5 * GIB), in_world, recover)
         };
         assert_eq!(plan(None, None, false), WorkerPlan { steady: 3, initial: 3, spawn: 3 });
         assert_eq!(plan(None, None, true), WorkerPlan { steady: 3, initial: 3, spawn: 8 });
@@ -4269,9 +4955,8 @@ mod tests {
             assert!(!leaves(i, limited.steady, true));
             assert_eq!(leaves(i, limited.steady, false), i >= 2);
         }
-        let amd = worker_plan(32, Some(128), None, true, Some(6 * GIB), None, true);
-        // The AMD worker cap is off unless BOGDY_AMD_WORKER_CAP asks for one.
-        assert_eq!(amd, WorkerPlan { steady: 4, initial: 4, spawn: 24 });
+        let amd = worker_plan(32, Some(128), None, Some(8), Some(6 * GIB), None, true);
+        assert_eq!(amd, WorkerPlan { steady: 4, initial: 4, spawn: 8 });
     }
 
     #[test]
@@ -4423,21 +5108,27 @@ mod tests {
         let mut queue = Queue::new();
         let p = Arc::new(Pending::new(Vec::new(), None));
         assert_eq!(queue.push(&p, QUEUED), Some(true));
+        let text = ProgressText {
+            headline: "Loading shaders from the cache",
+            detail: Some("Preparing shaders"),
+            meter: true,
+        };
         for (commit, phys, message) in [
-            (1917, 6527, "Low Windows commit - up to 2 workers"),
-            (6527, 1917, "Low available RAM - up to 2 workers"),
-            (6527, 900, "Low available RAM - up to 1 worker"),
-            (6527, 2500, "Low available RAM - up to 2 workers"),
+            (1917, 6527, "Low on virtual memory, up to 2 workers"),
+            (6527, 1917, "Low on free RAM, up to 2 workers"),
+            (6527, 900, "Low on free RAM, up to 1 worker"),
+            (6527, 2500, "Low on free RAM, up to 2 workers"),
         ] {
             assert!(queue.pause_for_memory(2, || Some((commit << 20, phys << 20))));
-            let panel = progress_panel(17, 42, false, queue.pressure(8));
-            assert_eq!(panel.rows[2].spans[0].text, message);
-            assert!(message.len() <= usize::from(panel.columns));
+            let notice = progress_panel(text, 17, 42, queue.pressure(8));
+            let bogdy_overlay::Notice::Progress { warning, .. } = notice else { panic!("missing progress") };
+            assert_eq!(warning.as_deref(), Some(message));
             assert_eq!(queue.pressure(1), None);
         }
         assert_eq!(queue.pressure(2), None);
         assert!(!queue.pause_for_memory(2, || Some((3 * GIB, 3 * GIB))));
-        assert_eq!(progress_panel(17, 42, false, queue.pressure(8)).rows.len(), 2);
+        let notice = progress_panel(text, 17, 42, queue.pressure(8));
+        assert!(matches!(notice, bogdy_overlay::Notice::Progress { warning: None, .. }));
         assert!(queue.pause_for_memory(2, || Some((GIB, GIB))));
         assert!(queue.pop(0).is_some());
         assert_eq!(queue.pressure(8), None);
@@ -4455,6 +5146,162 @@ mod tests {
             assert!(queue.pause_for_memory(2, || Some((8 * GIB, COMMIT_LOW_BYTES))));
             assert!(!queue.pause_for_memory(0, || panic!("last worker cannot pause")));
             assert!(Arc::ptr_eq(&queue.pop(0).unwrap(), &p));
+        }
+    }
+
+    /// The pool the defaults start on an idle PC, as a warm start finds it.
+    fn warm_pool(logical: usize, ram_gib: u64, asked: Option<usize>, cap: Option<usize>, recover: bool, avail: u64) -> Pool {
+        let plan = worker_plan(logical, Some(ram_gib), asked, cap, Some(avail), None, recover);
+        Pool { plan, ceiling: warm_ceiling(logical, asked, cap, recover), started: plan.spawn, prebind: false }
+    }
+
+    #[test]
+    fn a_warm_start_fills_the_cpu_when_memory_is_free() {
+        // (logical, installed GiB, free GiB) -> (pool, warm start).
+        for (logical, ram, free, pool, warm) in [
+            (16, 31, 20, 8, 16),
+            (12, 31, 20, 8, 12),
+            (12, 23, 16, 6, 12),
+            // Already one per logical processor.
+            (8, 31, 20, 8, 8),
+            (16, 63, 50, 16, 16),
+            // At most 24, whatever the CPU has.
+            (32, 63, 50, 16, 24),
+            (64, 127, 100, 24, 24),
+        ] {
+            let p = warm_pool(logical, ram, None, None, false, free * GIB);
+            assert_eq!(p.started, pool, "{logical} {ram} {free}");
+            assert_eq!(p.warm_target(true, 0, Some(free * GIB)), warm, "{logical} {ram} {free}");
+        }
+    }
+
+    #[test]
+    fn a_warm_start_keeps_memory_for_the_running_pool_and_the_throttle_margin() {
+        // 16 GB PCs: four workers hold 6 GiB and 3 GiB stay clear.
+        for logical in [8, 16] {
+            for (free, warm) in [(6, 4), (9, 4), (10, 6), (11, 8)] {
+                let p = warm_pool(logical, 15, None, None, false, free * GIB);
+                assert_eq!(p.started, 4);
+                assert_eq!(p.warm_target(true, 0, Some(free * GIB)), warm, "{logical} {free}");
+            }
+        }
+        // A 4C/8T CPU is never given more than its eight threads.
+        assert_eq!(warm_pool(8, 15, None, None, false, 15 * GIB).warm_target(true, 0, Some(15 * GIB)), 8);
+        // Little free, or not known: nothing added.
+        let p = warm_pool(16, 31, None, None, false, 20 * GIB);
+        assert_eq!(p.warm_target(true, 0, Some(15 * GIB)), 8);
+        assert_eq!(p.warm_target(true, 0, Some(15 * GIB + WARM_BYTES_PER_WORKER)), 9);
+        assert_eq!(p.warm_target(true, 0, Some(0)), 8);
+        assert_eq!(p.warm_target(true, 0, None), 8);
+        // Every budget stays inside what is free.
+        for logical in [2, 8, 12, 16, 32] {
+            for ram in [15, 23, 31, 63, 127] {
+                for free in 0..ram {
+                    let p = warm_pool(logical, ram, None, None, false, free * GIB);
+                    let target = p.warm_target(true, 0, Some(free * GIB));
+                    assert!(target >= p.started && target <= p.started.max(logical.min(24)));
+                    if target > p.started {
+                        let extra = (target - p.started) as u64 * WARM_BYTES_PER_WORKER;
+                        assert!(p.started as u64 * PHYS_PER_WORKER + extra + RESUME_BYTES <= free * GIB);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_warm_start_leaves_asked_capped_recovering_and_ended_pools_alone() {
+        let free = 100 * GIB;
+        let target = |p: Pool| p.warm_target(true, 0, Some(free));
+        for n in [1, 4, 32] {
+            assert_eq!(target(warm_pool(32, 127, Some(n), None, false, free)), n);
+            assert_eq!(target(warm_pool(32, 127, Some(n), Some(8), false, free)), n);
+        }
+        // AMD stays at its cap, and under it where RAM set a lower count.
+        assert_eq!(target(warm_pool(32, 127, None, Some(8), false, free)), 8);
+        assert_eq!(target(warm_pool(32, 15, None, Some(8), false, free)), 4);
+        assert_eq!(target(warm_pool(16, 31, None, None, true, free)), 8);
+
+        let p = warm_pool(16, 31, None, None, false, free);
+        assert_eq!(p.warm_target(true, 0, Some(free)), 16);
+        assert_eq!(p.warm_target(false, 0, Some(free)), 8, "the startup phase is over");
+        assert_eq!(p.warm_target(true, WARM_UNCACHED_LIMIT + 1, Some(free)), 8, "already compiling");
+        for started in [0, 7] {
+            let partial = Pool { started, ..p };
+            assert_eq!(partial.warm_target(true, 0, Some(free)), started, "a spawn failed");
+        }
+    }
+
+    #[test]
+    fn warm_start_workers_are_added_once_in_either_order() {
+        let pool = warm_pool(16, 31, None, None, false, 20 * GIB);
+        let mut warm = WarmStart::new();
+        assert_eq!(warm.pool_started(pool), None, "no manifest with entries");
+        assert_eq!(warm.manifest_loaded(), Some(pool));
+        assert_eq!(warm.manifest_loaded(), None);
+        let mut warm = WarmStart::new();
+        assert_eq!(warm.manifest_loaded(), None);
+        assert_eq!(warm.pool_started(pool), Some(pool));
+        assert_eq!(warm.manifest_loaded(), None);
+
+        for _ in 0..200 {
+            let warm = Mutex::new(WarmStart::new());
+            let together = std::sync::Barrier::new(2);
+            let added = std::thread::scope(|s| {
+                let workers = s.spawn(|| {
+                    together.wait();
+                    warm.lock().unwrap().pool_started(pool).is_some()
+                });
+                together.wait();
+                let manifest = warm.lock().unwrap().manifest_loaded().is_some();
+                usize::from(manifest) + usize::from(workers.join().unwrap())
+            });
+            assert_eq!(added, 1);
+        }
+    }
+
+    #[test]
+    fn warm_start_workers_leave_a_cold_cache_and_the_finished_startup() {
+        let pool = warm_pool(16, 31, None, None, false, 20 * GIB);
+        let extras = pool.started..pool.warm_target(true, 0, Some(20 * GIB));
+        assert_eq!(extras, 8..16);
+
+        // A few new pipelines are normal. One refused round is not.
+        let mut queue = Queue::new();
+        queue.compiling.extend([(0, 10), (8, 11)]);
+        assert!(!queue.retire_warm_worker(8, 0));
+        assert!(!queue.retire_warm_worker(8, WARM_UNCACHED_LIMIT));
+        assert_eq!(queue.compiling.len(), 2);
+        assert!((WARM_UNCACHED_LIMIT as usize) < extras.end, "the first refused round is enough");
+        for worker in extras.clone() {
+            assert!(queue.retire_warm_worker(worker, WARM_UNCACHED_LIMIT + 1));
+        }
+        assert_eq!(queue.compiling, [(0, 10)], "shaders of a worker that left are free again");
+
+        // Low memory pauses them with the rest, and the hold ending or the
+        // render-phase fence retires them but not the planned pool.
+        let job = Arc::new(Pending::new(Vec::new(), None));
+        queue.push(&job, QUEUED);
+        assert!(queue.pause_for_memory(8, || Some((20 * GIB, COMMIT_LOW_BYTES - 1))));
+        for worker in extras.clone() {
+            assert!(!queue.retire_worker(worker, &pool.plan, true));
+            assert!(queue.retire_worker(worker, &pool.plan, false));
+        }
+        queue.end_phase(true);
+        for worker in 0..extras.end {
+            assert_eq!(queue.retire_worker(worker, &pool.plan, true), extras.contains(&worker));
+        }
+    }
+
+    #[test]
+    fn a_warm_start_worker_thread_ends_when_the_startup_is_over() {
+        // No startup is active in the tests: the case of a hold that ends
+        // between the check and the spawn.
+        assert!(!startup_active());
+        let slots = PIPELINE_WORKER_SLOTS.get_or_init(|| (0..24).map(|_| WorkerSlot::new()).collect());
+        let plan = WorkerPlan { steady: 1, initial: 1, spawn: 1 };
+        for i in 1..slots.len() {
+            spawn_worker(i, plan, false, true).expect("a thread").join().unwrap();
         }
     }
 
@@ -4728,33 +5575,5 @@ mod tests {
         assert!(!headroom_allows_preload(Some((3 * GIB, 8 * GIB)), PRELOAD_UNSEEN_FLOOR_BYTES));
         assert!(!headroom_allows_preload(Some((8 * GIB, 3 * GIB)), PRELOAD_UNSEEN_FLOOR_BYTES));
         assert!(headroom_allows_preload(None, PRELOAD_UNSEEN_FLOOR_BYTES));
-    }
-}
-
-#[cfg(test)]
-mod in_play_split_tests {
-    use super::super::blobs::Made;
-    use super::{pack_how, unpack_how};
-
-    #[test]
-    fn how_a_pipeline_was_made_packs_and_unpacks() {
-        assert_eq!(unpack_how(0), (Made::Unknown, 0));
-        assert_eq!(unpack_how(pack_how(Made::FromBlob, 4_501)), (Made::FromBlob, 4_501));
-        assert_eq!(unpack_how(pack_how(Made::Compiled, 3_600_000_001)), (Made::Compiled, 3_600_000_001));
-        assert_eq!(unpack_how(pack_how(Made::Compiled, u64::MAX)).0, Made::Compiled);
-    }
-}
-
-#[cfg(test)]
-mod stuck_tests {
-    #[test]
-    fn stuck_limit_defaults_to_three_minutes() {
-        use super::parse_stuck_s;
-        assert_eq!(parse_stuck_s(None), 180);
-        assert_eq!(parse_stuck_s(Some("0")), 0);
-        assert_eq!(parse_stuck_s(Some("off")), 0);
-        assert_eq!(parse_stuck_s(Some("5")), 30);
-        assert_eq!(parse_stuck_s(Some(" 600 ")), 600);
-        assert_eq!(parse_stuck_s(Some("x")), 180);
     }
 }

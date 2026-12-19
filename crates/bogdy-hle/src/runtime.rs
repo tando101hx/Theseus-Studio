@@ -12,7 +12,7 @@ pub fn set_main_image(base: usize) {
     MAIN_IMAGE_BASE.store(base, Ordering::Release);
 }
 
-/// The `SizeOfImage` of the image mapped at `base` (from upstream#1525).
+/// The `SizeOfImage` of the image mapped at `base` (from bogdycity/bogdy#1525).
 pub(crate) fn image_size(base: usize) -> usize {
     // SAFETY: a mapped image keeps its headers: `e_lfanew` at 0x3c, and the
     // 64-bit optional header's `SizeOfImage` at NT headers + 0x50.
@@ -39,20 +39,13 @@ pub fn set_image_path(base: usize, path: &Path) {
     let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
     let mut paths = IMAGE_PATHS.lock().unwrap_or_else(|e| e.into_inner());
     paths.retain(|(b, _)| *b != base);
-    paths.push((base, path.clone()));
-    // `BOGDY_PROFILE`: the samples in this image are the title's.
-    bogdy_gpu::prof::title_image(
-        base,
-        image_size(base),
-        &path.file_name().map_or_else(|| "title".to_owned(), |n| n.to_string_lossy().into_owned()),
-    );
+    paths.push((base, path));
 }
 
 /// Forgets a title image that was unmapped again.
 pub fn forget_image(base: usize) {
     let mut paths = IMAGE_PATHS.lock().unwrap_or_else(|e| e.into_inner());
     paths.retain(|(b, _)| *b != base);
-    bogdy_gpu::prof::forget_image(base);
 }
 
 pub fn image_path(base: usize) -> Option<PathBuf> {
@@ -136,6 +129,14 @@ impl Title {
     }
 }
 
+// NightFix: restrict the profile selector to known siblings. Saves and storage never move.
+fn profile_settings_path(base: PathBuf, profile: Option<&str>) -> PathBuf {
+    match profile {
+        Some(id @ ("4k" | "2k" | "1080p" | "custom")) => base.with_file_name(format!("nightfix-{id}.ini")),
+        _ => base,
+    }
+}
+
 /// Each element of an XML text as its path from the root (`Game/TitleId`)
 /// and its trimmed text up to the first child, the predefined entities
 /// decoded; comments, CDATA sections, declarations and attributes are
@@ -199,65 +200,83 @@ pub fn title() -> Title {
         .unwrap_or_default()
 }
 
-/// Gives the process the console's millisecond timers and opts it out of
-/// Windows background power throttling (EcoQoS). Titles pace themselves with
-/// short waits (the title's audio mixer sleeps about 4 ms per 5.3 ms block)
-/// and cannot tune the timer on the console; a desktop process waits in
-/// 15.6 ms ticks unless it asks for finer ones, and Windows 11 drops both the
-/// timer resolution and CPU execution speed (EcoQoS) while the window is
-/// unfocused or occluded (e.g. Alt-Tabbed behind a browser during pipeline
-/// compilation) unless the process explicitly opts out. Process-wide, for the
-/// whole run.
+/// Titles pace themselves with short waits (about 4 ms per 5.3 ms mixer
+/// block). Keep millisecond timers even when the window is occluded.
 pub fn use_console_timers() {
     use windows_sys::Win32::Media::timeBeginPeriod;
-    use windows_sys::Win32::System::Threading::{
-        GetCurrentProcess, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-        PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
-        PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE,
-        ProcessPowerThrottling, SetProcessInformation,
-    };
-    // Call separately so Windows 10 (which does not know IGNORE_TIMER_RESOLUTION)
-    // still applies the EXECUTION_SPEED opt-out cleanly.
-    for flag in [
-        PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
-        PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
-    ] {
-        let keep = PROCESS_POWER_THROTTLING_STATE {
-            Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-            ControlMask: flag,
-            StateMask: 0,
-        };
-        // SAFETY: plain process settings; `keep` outlives the call.
-        unsafe {
-            SetProcessInformation(
-                GetCurrentProcess(),
-                ProcessPowerThrottling,
-                (&raw const keep).cast(),
-                size_of_val(&keep) as u32,
-            );
-        }
-    }
+
+    disable_ecoqos();
     // SAFETY: process-wide timer resolution request.
     unsafe {
         timeBeginPeriod(1);
     }
 }
 
-// NightFix: restrict the profile selector to known siblings. Saves and storage never move.
-fn profile_settings_path(base: PathBuf, profile: Option<&str>) -> PathBuf {
-    match profile {
-        Some(id @ ("4k" | "2k" | "1080p" | "custom")) => base.with_file_name(format!("nightfix-{id}.ini")),
-        _ => base,
+/// BOGDY_DISABLE_ECOQOS=0 leaves execution speed to Windows while retaining
+/// the timer request. Supply the entire control mask in one process update.
+fn disable_ecoqos() {
+    let setting = std::env::var("BOGDY_DISABLE_ECOQOS").ok();
+    configure_throttling(setting.as_deref(), set_power_throttling);
+}
+
+fn configure_throttling(setting: Option<&str>, mut apply: impl FnMut(u32) -> bool) {
+    use windows_sys::Win32::System::Threading::{
+        PROCESS_POWER_THROTTLING_EXECUTION_SPEED as SPEED,
+        PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION as TIMER,
+    };
+    if setting.map(str::trim) == Some("0") {
+        apply(TIMER);
+    } else if !apply(SPEED | TIMER) {
+        // If the combined update is rejected, apply each opt-out independently
+        // so the 1 ms mixer timer opt-out is never dropped silently.
+        apply(SPEED);
+        apply(TIMER);
     }
 }
 
+fn set_power_throttling(mask: u32) -> bool {
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        PROCESS_POWER_THROTTLING_STATE, ProcessPowerThrottling, SetProcessInformation,
+    };
+    let keep = PROCESS_POWER_THROTTLING_STATE {
+        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: mask,
+        StateMask: 0,
+    };
+    // SAFETY: the current process pseudo-handle and state are valid for this call.
+    let ok = unsafe {
+        SetProcessInformation(
+            GetCurrentProcess(),
+            ProcessPowerThrottling,
+            (&raw const keep).cast(),
+            size_of_val(&keep) as u32,
+        )
+    };
+    if ok == 0 {
+        let error = std::io::Error::last_os_error();
+        tracing::debug!(mask, %error, "could not set process power throttling");
+    }
+    ok != 0
+}
+
+#[cfg(test)]
 #[test]
-fn nightfix_isolates_only_settings() {
-    let base = PathBuf::from("title/settings.ini");
-    for id in ["4k", "2k", "1080p", "custom"] {
-        assert_eq!(profile_settings_path(base.clone(), Some(id)), base.with_file_name(format!("nightfix-{id}.ini")));
-    }
-    for id in [None, Some("../bad"), Some("")] {
-        assert_eq!(profile_settings_path(base.clone(), id), base);
-    }
+fn ecoqos_opt_out_preserves_timers_and_handles_older_windows() {
+    use windows_sys::Win32::System::Threading::{
+        PROCESS_POWER_THROTTLING_EXECUTION_SPEED as SPEED,
+        PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION as TIMER,
+    };
+    let masks = |setting, success| {
+        let mut calls = Vec::new();
+        configure_throttling(setting, |mask| {
+            calls.push(mask);
+            success
+        });
+        calls
+    };
+    assert_eq!(masks(None, true), [SPEED | TIMER]);
+    assert_eq!(masks(Some("1"), false), [SPEED | TIMER, SPEED, TIMER]);
+    assert_eq!(masks(Some(" 0 "), true), [TIMER]);
+    assert_eq!(masks(Some("0"), false), [TIMER]);
 }

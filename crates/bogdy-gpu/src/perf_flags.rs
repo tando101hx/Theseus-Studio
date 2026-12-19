@@ -71,21 +71,6 @@ pub(crate) fn upload_heap_retain() -> bool {
     env_bool(&ON, "BOGDY_UPLOAD_HEAP_RETAIN", "bounded upload heap reserve")
 }
 
-/// Fast-path `(list.id(), heaps, gpu)` cache check in `draw::State::heap_buffers`
-/// and `view_shifts` (`BOGDY_FAST_HEAP_TABLES`, default on).
-#[inline]
-pub(crate) fn fast_heap_tables() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    env_bool(&ON, "BOGDY_FAST_HEAP_TABLES", "fast heap table cache")
-}
-
-/// Unify small, piece and heap-feed buffer copies into one copy submission
-/// (`BOGDY_OPT_COPY_BATCH`, default on).
-#[inline]
-pub(crate) fn opt_copy_batch() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    env_bool(&ON, "BOGDY_OPT_COPY_BATCH", "copy-upload batching & coalescing")
-}
 #[cfg(test)]
 mod tests {
     use super::flag_on;

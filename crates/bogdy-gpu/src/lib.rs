@@ -21,41 +21,22 @@ pub mod framewaits;
 #[cfg(feature = "aftermath")]
 mod aftermath;
 mod allocators;
-mod emptywork;
 mod askwhy;
 mod texheap;
 mod barriers;
 mod byteviews;
 mod cullfirst;
 pub mod nvprofile;
-pub mod nvapi;
 mod pix;
 mod made;
 mod heaps;
 mod refill;
 mod sparse;
-pub mod branding;
-// VIctory Bogdy: the card pick (BOGDY_GPU_VENDOR) and the real vendor that gates AMD/NVIDIA paths.
-mod adapter;
-pub mod vendor;
-mod cores;
-pub use cores::{core_threads_main, core_threads_main_started, core_threads_title};
-
-/// Whether a submission of the title is waiting now for its lists to be
-/// translated by threads of ours (`BOGDY_DSTORAGE_YIELD_MS` reads it).
-pub fn thin_submitting() -> bool {
-    list::thin_submitting()
-}
-mod tdr;
-// VIctory Bogdy V2.0: AMD Radeon Anti-Lag 2 (AMD path only).
-pub mod antilag;
 pub mod cardmem;
 mod hostmem;
-mod copyheaps;
-mod residency_priority;
-mod memory_saver;
 mod poolheap;
 mod ownedslab;
+mod directslab;
 pub mod heapfeed;
 /// What ends the host's render passes, counted.
 #[cfg(feature = "diagnostics")]
@@ -84,8 +65,6 @@ pub mod fsr;
 pub mod xess;
 pub mod xefg;
 mod fsrfg;
-mod fsrfg_proxy;
-pub(crate) mod hudless;
 pub mod capture;
 pub mod console;
 pub mod copyback;
@@ -102,8 +81,6 @@ pub use copystat::Counting;
 pub mod descriptor;
 pub mod device;
 mod draw;
-/// DirectStorage recording prioritizes reads after the first expensive heap scan.
-pub static HEAVY_SCENE_SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 mod drivercache;
 pub mod dxgi;
 pub mod fence;
@@ -115,7 +92,6 @@ mod fillclose;
 mod formatviews;
 mod halves;
 mod host;
-mod intel;
 mod indirect;
 pub mod list;
 #[cfg(feature = "diagnostics")]
@@ -137,8 +113,6 @@ pub mod root;
 pub mod rootsize;
 mod renderopt;
 mod rt;
-pub use rt::note_world_map;
-pub use rt::{refit_every as rt_refit_every, refits_skipped_take as rt_refits_skipped_take, set_lite as rt_set_lite};
 mod sampler;
 pub mod shader_cache;
 pub mod shader_replace;
@@ -155,19 +129,18 @@ pub mod signature;
 pub mod texevents;
 #[cfg(feature = "diagnostics")]
 mod pickwatch;
-// `BOGDY_PROFILE=1`: a sampling profiler of the busiest threads (diagnostic, off).
-pub mod prof;
 #[cfg(feature = "diagnostics")]
 mod texlevels;
 mod texture;
 mod titleviews;
 mod planes;
-pub use planes::exposure_status;
 mod stall;
 #[cfg(feature = "diagnostics")]
 pub use stall::ticks;
 pub mod streamed;
 pub mod tablefill;
+mod vendor;
+pub use vendor::{TranslationFixture, TranslationProfile, stand_in_for};
 mod vmcalls;
 mod watch;
 pub mod wcheap;
@@ -175,6 +148,7 @@ pub mod wcdemand;
 #[cfg(feature = "diagnostics")]
 mod writers;
 
+pub use draw::world_drawn_for;
 pub use host::{
     alt_enter, ask_display_mode, closes_game_window, display_mode_status, mesh_shader_support, on_background_thread,
     on_every_report, on_failure, on_frame_thread, on_report, on_window_gone, on_window_input,

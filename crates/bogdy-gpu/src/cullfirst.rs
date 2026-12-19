@@ -1,6 +1,6 @@
 //! The title's culling on the card never runs without its pipelines
-//! (`BOGDY_CULL_FIRST`, on; `=0` or `=off` disables it). Ported code: see
-//! NOTICE.md.
+//! (`BOGDY_CULL_FIRST`, on; `=0` or `=off` disables it). Ported from DILIH's
+//! `DILIH_CULL_FIRST` (`cullwatch`).
 //!
 //! Each frame the title builds a depth pyramid (`CS_InitDepthPyramid3x3`,
 //! `CS_DepthPyramid2`/`4`, `PS_DownsampleMinDepth`), resets its counts
@@ -18,7 +18,7 @@
 use std::sync::OnceLock;
 
 /// The program name a shader container carries (`group:Name_hash`, ending
-/// in `_Wrapped` in the container), as the ported code reads it.
+/// in `_Wrapped` in the container), as DILIH reads it.
 pub(crate) fn program_name(container: &[u8]) -> Option<&str> {
     const END: &[u8] = b"_Wrapped";
     let at = container.windows(END.len()).position(|w| w == END)?;
@@ -39,7 +39,7 @@ fn bare(name: &str) -> &str {
 }
 
 /// Whether the program named `name` builds the depth pyramid, resets the
-/// culling's counts or culls (the ported code's `Role::chain`).
+/// culling's counts or culls (DILIH's `Role::chain`).
 pub(crate) fn in_chain(name: &str) -> bool {
     let n = bare(name);
     let has = |s: &str| n.contains(s);
@@ -54,12 +54,10 @@ pub(crate) fn in_chain(name: &str) -> bool {
         || has("BatchNoCull")
         || has("CullMaskPass")
         || n == "CS_Visibility"
-        || n == "CS_DistanceWindowEmissivesCulling"
-        || matches!(n, "PS_DistantWindowEmissives" | "PS_DistantWindowEmissivesDeferred" | "PS_DistantQuadLodLights")
 }
 
 /// Whether a `stage` shader with `container` is part of the culling chain
-/// (compute and pixel programs only, as in the ported code).
+/// (compute and pixel programs only, as DILIH).
 pub(crate) fn of_container(stage: &str, container: &[u8]) -> bool {
     matches!(stage, "compute" | "pixel") && program_name(container).is_some_and(in_chain)
 }
@@ -102,8 +100,6 @@ mod tests {
             "CS_Tree_BatchCull",
             "CS_Visibility",
             "CS_CullMaskPass",
-            "CS_DistanceWindowEmissivesCulling_8ff56a6e",
-            "PS_DistantWindowEmissivesDeferred_58ac1373",
         ] {
             assert!(in_chain(n), "{n}");
         }

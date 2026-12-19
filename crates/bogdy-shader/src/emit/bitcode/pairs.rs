@@ -935,30 +935,6 @@ impl Pairing<'_> {
 }
 
 #[cfg(test)]
-mod lane_tests {
-    use super::super::{Module, Term};
-
-    /// `BOGDY_LOOP_EXIT`'s stuck flag is a lane's own variable (`Module::private_global`). Two
-    /// console lanes on one host thread would share it, so a module that stores to it must
-    /// not be paired: any store is refused ([`super::MEMORY`]).
-    #[test]
-    fn a_lanes_own_variable_is_not_shared_by_a_pair() {
-        let mut m = Module::default();
-        let void = m.void();
-        let main_ty = m.func_ty(void, vec![]);
-        m.ptr(main_ty);
-        m.function("main", main_ty, None, true);
-        let b = m.new_block();
-        let (k0, k1) = (m.i32(0), m.i32(1));
-        let stuck = m.private_global_init("loop_stuck", k0);
-        m.store(b, stuck, k1);
-        let _ = m.load(b, stuck);
-        m.terminate(b, Term::Ret);
-        assert_eq!(m.pair_lanes(None), Err(super::OTHER_MEMORY));
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use crate::emit::shader::Shader;

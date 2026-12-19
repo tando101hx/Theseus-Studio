@@ -1,10 +1,10 @@
 //! Native mods: every `.dll` and `.asi` in the `mods` folder beside
 //! `bogdy.exe` (and in `BOGDY_MODS_DIR`, when set) is loaded before the title
-//! starts. Ported code (see NOTICE.md: the `mods\`
+//! starts. Ported from LarpCity's `apps/bogdy/src/mods.rs` (the `mods\`
 //! loader; its MFG Unlocker, `winmm.dll` and host-name parts are not part of
 //! this port). `BOGDY_NO_MODS=1` turns it off.
 //!
-//! The Ultrawide option (`BOGDY_ULTRAWIDE`, or the settings file's) starts the built-in
+//! `BOGDY_ULTRAWIDE=1` (the launcher's Ultrawide toggle) starts the built-in
 //! VI-Ultrawide by outcome (github.com/outcome/VI-Ultrawide, crate
 //! `bogdy-ultrawide`), its options in `ultrawide\uw-options.ini`. Choosing 3440x1440
 //! or a 16:10 preset through `BOGDY_RESOLUTION` starts only the resolution,
@@ -130,12 +130,6 @@ fn mod_dirs() -> Vec<PathBuf> {
             dirs.push(dir);
         }
     }
-    if let Some(game) = std::env::var_os("BOGDY_GAME_DIR").filter(|v| !v.is_empty()) {
-        let dir = PathBuf::from(game).join("mods");
-        if !dirs.contains(&dir) {
-            dirs.push(dir);
-        }
-    }
     dirs
 }
 
@@ -154,74 +148,24 @@ pub fn ultrawide_target() -> Option<UltrawideTarget> {
     ULTRAWIDE_TARGET.get().copied()
 }
 
-/// The Ultrawide option: `BOGDY_ULTRAWIDE` (the launcher's On / Off, or a caller's), else the
-/// settings file's value as the start scripts hand it on (`VICTORY_ULTRAWIDE`), else off.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Wish {
-    Off,
-    On,
-    /// On a monitor wider than 16:9 only.
-    Auto,
-}
-
-fn wish(fixed: Option<&str>, saved: Option<&str>) -> Wish {
-    let text = fixed.filter(|v| !v.trim().is_empty()).or(saved).unwrap_or_default();
-    match text.trim().to_ascii_lowercase().as_str() {
-        "1" | "on" => Wish::On,
-        "auto" => Wish::Auto,
-        _ => Wish::Off,
-    }
-}
-
-/// What this start patches into the title's picture.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Plan {
-    Nothing,
-    /// A Resolution the title does not list: only its resolution, aspect and UI patches.
-    Custom((u32, u32)),
-    /// Ultrawide with `uw-options.ini`, at this size where the file leaves it to the monitor.
-    Wide(Option<(u32, u32)>),
-}
-
-/// `resolution` is `BOGDY_RESOLUTION`'s size, `exact` that it is the player's (or a caller's)
-/// own pick rather than the template's or a picture mode's ([`bogdy_ultrawide::fitted`] may
-/// then give it the monitor's shape).
-fn plan(wish: Wish, resolution: Option<(u32, u32)>, exact: bool, monitor: Option<(u32, u32)>) -> Plan {
-    if let Some((w, h)) = resolution.filter(|&(w, h)| !bogdy_game::settings::title_lists(w, h)) {
-        return Plan::Custom((w, h));
-    }
-    let picked = resolution.filter(|_| exact);
-    let fitted = || resolution.zip(monitor).map(|((_, h), m)| bogdy_ultrawide::fitted(m, h));
-    match wish {
-        Wish::Off => Plan::Nothing,
-        Wish::Auto if picked.is_some() || !monitor.is_some_and(bogdy_ultrawide::wider_than_16_9) => Plan::Nothing,
-        Wish::Auto | Wish::On => Plan::Wide(picked.or_else(fitted)),
-    }
-}
-
-/// Starts the built-in VI-Ultrawide ([`bogdy_ultrawide`]) as [`plan`] says, its options in
-/// `ultrawide\uw-options.ini` beside the executable. A Resolution the title does not list
-/// (21:9, 32:9, 16:10) needs its resolution, aspect and UI patches whatever the Ultrawide
-/// option says: the ini is not used then. The back-buffer block, heaps and page pool stay
-/// this layer's where they cover the size (`hooks` capacities and `backbuffer_budget`).
+/// Starts the built-in VI-Ultrawide ([`bogdy_ultrawide`]) when
+/// `BOGDY_ULTRAWIDE=1`, its options in `ultrawide\uw-options.ini` beside the
+/// executable; or, for a Resolution the title does not list
+/// ([`unlisted_resolution`], 3440x1440 or 16:10), only its resolution, aspect and UI
+/// patches at that size, whatever the toggle says: the ini is not used
+/// then, and the back-buffer block, heaps and page pool stay this layer's
+/// (`hooks` capacities and `backbuffer_budget`, sized from that output).
 /// `game_dir` is the title's folder (its version check).
 pub fn start_ultrawide(game_dir: Option<&Path>) {
-    let var = |name: &str| std::env::var(name).ok();
-    let wish = wish(var("BOGDY_ULTRAWIDE").as_deref(), var("VICTORY_ULTRAWIDE").as_deref());
-    let resolution = var("BOGDY_RESOLUTION").and_then(|t| bogdy_game::settings::output_choice(&t));
-    let exact = var("VICTORY_RESOLUTION_SOURCE").as_deref() != Some("default");
-    let monitor = bogdy_ultrawide::monitor();
-    let plan = plan(wish, resolution, exact, monitor);
-    tracing::info!(?wish, ?resolution, exact, ?monitor, ?plan, "ultrawide");
-    let (custom, size) = match plan {
-        Plan::Nothing => return,
-        Plan::Custom(size) => (Some(size), None),
-        Plan::Wide(size) => (None, size),
-    };
+    let toggled = std::env::var("BOGDY_ULTRAWIDE").is_ok_and(|v| v.trim() == "1");
+    let custom = unlisted_resolution();
+    if !toggled && custom.is_none() {
+        return;
+    }
     let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|d| d.join("ultrawide"))) else {
         return;
     };
-    let started = bogdy_ultrawide::start_at(dir, game_dir.map(Path::to_path_buf), custom, size);
+    let started = bogdy_ultrawide::start_at(dir, game_dir.map(Path::to_path_buf), custom);
     if started.patching
         && let Some(output) = started.res
     {
@@ -231,12 +175,9 @@ pub fn start_ultrawide(game_dir: Option<&Path>) {
             hosted: started.hosted,
         });
         bogdy_hle::settings::any_size_patches(bogdy_ultrawide::settle);
-        if output.0 * 9 != output.1 * 16 {
-            bogdy_hle::settings::wide_output();
-        }
     }
     let res = started.res.map_or("the title's own".to_string(), |(w, h)| format!("{w}x{h}"));
-    tracing::info!(res = %res, patching = started.patching, hosted = started.hosted, "ultrawide on");
+    tracing::info!(res = %res, patching = started.patching, toggled, hosted = started.hosted, "ultrawide on");
     match custom {
         Some(_) => eprintln!(
             "Resolution {res} requests the built-in VI-Ultrawide patches by outcome. This preset ignores uw-options.ini."
@@ -246,6 +187,16 @@ pub fn start_ultrawide(game_dir: Option<&Path>) {
             started.ini.display()
         ),
     }
+}
+
+/// The Resolution option's size (`BOGDY_RESOLUTION`) when the title's own
+/// mode list lacks it (3440x1440 or a 16:10 preset). These sizes need
+/// [`bogdy_ultrawide`]'s any-resolution patches, which this then starts
+/// with that size whatever the Ultrawide toggle says.
+fn unlisted_resolution() -> Option<(u32, u32)> {
+    let text = std::env::var("BOGDY_RESOLUTION").ok()?;
+    let (w, h) = bogdy_game::settings::output_choice(&text)?;
+    (!bogdy_game::settings::title_lists(w, h)).then_some((w, h))
 }
 
 /// Loads the `.dll` and `.asi` mods ([`mod_dirs`], [`load_folders`]), unless
@@ -259,25 +210,11 @@ pub fn load_mods() {
         .iter()
         .filter_map(|dir| std::fs::read_dir(dir).ok())
         .map(|entries| {
-            let mut files = Vec::new();
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if p.is_file() {
-                    if has_ext(&p, "dll") || has_ext(&p, "asi") {
-                        files.push(p);
-                    }
-                } else if p.is_dir() {
-                    if let Ok(inner) = std::fs::read_dir(&p) {
-                        for e2 in inner.flatten() {
-                            let q = e2.path();
-                            if q.is_file() && (has_ext(&q, "dll") || has_ext(&q, "asi")) {
-                                files.push(q);
-                            }
-                        }
-                    }
-                }
-            }
-            files
+            entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_file() && (has_ext(p, "dll") || has_ext(p, "asi")))
+                .collect()
         })
         .collect();
     load_folders(folders, load_library, |event| match event {
@@ -344,69 +281,5 @@ mod tests {
             events,
             vec![ModEvent::Failed("m/ViceHook.dll".into(), 126), ModEvent::Loaded("m/x.asi".into())]
         );
-    }
-}
-
-#[cfg(test)]
-mod ultrawide_plan_tests {
-    use super::{Plan, Wish, plan, wish};
-
-    const HD: Option<(u32, u32)> = Some((2560, 1440));
-
-    #[test]
-    fn the_launchers_value_wins_over_the_files() {
-        assert_eq!(wish(None, None), Wish::Off);
-        assert_eq!(wish(None, Some("auto")), Wish::Auto);
-        assert_eq!(wish(Some("off"), Some("auto")), Wish::Off);
-        assert_eq!(wish(Some("on"), Some("off")), Wish::On);
-        assert_eq!(wish(Some("1"), None), Wish::On);
-        assert_eq!(wish(Some("0"), Some("on")), Wish::Off);
-    }
-
-    #[test]
-    fn a_16_9_or_16_10_monitor_keeps_v23_behaviour_on_auto() {
-        for monitor in [(1920, 1080), (2560, 1440), (3840, 2160), (1366, 768), (2560, 1600), (1920, 1200)] {
-            for resolution in [None, HD, Some((1920, 1080))] {
-                for exact in [false, true] {
-                    assert_eq!(plan(Wish::Auto, resolution, exact, Some(monitor)), Plan::Nothing, "{monitor:?}");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn a_wide_monitor_widens_the_unchosen_size_only() {
-        for (monitor, size) in [((3440, 1440), (3440, 1440)), ((5120, 1440), (5120, 1440)), ((2560, 1080), (3414, 1440))] {
-            assert_eq!(plan(Wish::Auto, HD, false, Some(monitor)), Plan::Wide(Some(size)));
-            assert_eq!(plan(Wish::Auto, HD, true, Some(monitor)), Plan::Nothing, "a picked 16:9 size is used as it is");
-            assert_eq!(plan(Wish::Auto, None, false, Some(monitor)), Plan::Wide(None), "the monitor's own");
-            assert_eq!(plan(Wish::Off, HD, false, Some(monitor)), Plan::Nothing);
-        }
-    }
-
-    #[test]
-    fn every_offered_size_is_applied_exactly_when_picked() {
-        let monitors = [(1920, 1080), (3440, 1440), (5120, 1440), (2560, 1600)];
-        let choices = bogdy_game::settings::SETTINGS.iter().find(|s| s.key == "resolution").unwrap().choices;
-        for c in choices {
-            let size = bogdy_game::settings::output_choice(c.text).unwrap();
-            for monitor in monitors {
-                for wish in [Wish::Off, Wish::Auto, Wish::On] {
-                    match plan(wish, Some(size), true, Some(monitor)) {
-                        // The title's own list takes it without patches.
-                        Plan::Nothing => assert!(bogdy_game::settings::title_lists(size.0, size.1), "{}", c.text),
-                        Plan::Custom(got) => assert_eq!(got, size, "{}", c.text),
-                        Plan::Wide(got) => assert_eq!(got, Some(size), "{}", c.text),
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn on_matches_the_monitors_shape() {
-        assert_eq!(plan(Wish::On, HD, false, Some((2560, 1600))), Plan::Wide(Some((2304, 1440))), "16:10");
-        assert_eq!(plan(Wish::On, HD, false, Some((2560, 1440))), Plan::Wide(HD));
-        assert_eq!(plan(Wish::On, None, false, None), Plan::Wide(None));
     }
 }

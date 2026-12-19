@@ -6,14 +6,10 @@
 //! * [`logging`]: one tracing setup for all binaries.
 
 pub mod config;
-// VIctory Bogdy: the overlay's display language (ES/EN, `locales\`).
-pub mod i18n;
 pub mod logging;
 pub mod pad;
 pub mod policy;
 pub mod switch;
-// VIctory Bogdy: BOGDY_* switches that F1 can also set at run time.
-pub mod switches;
 
 pub use config::Config;
 pub use policy::{PolicyError, ensure_outside_repo};

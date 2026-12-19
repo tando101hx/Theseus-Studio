@@ -1,8 +1,10 @@
 //! Dynamic weather progression and seasonal schedule fixes, installed before
 //! the title runs (`bogdy_game::hooks::Weather`).
 //!
-//! Ported code: see NOTICE.md. The hooks here are rebased onto this tree's
-//! build table.
+//! Ported from the community fix by sov87
+//! (<https://github.com/sov87/bogdy-weather-fix>, commit 4a675df,
+//! GPL-3.0-or-later), whose own patch targets `bogdy-dilih` `rel/1.2.2`; the
+//! hooks here are rebased onto this tree's build table.
 //!
 //! All seasonal weather equivalences and cycle/subseason hashes are discovered
 //! at runtime from the title's own loaded in-memory `SetEntry` / `CycleEntry` /
@@ -33,6 +35,10 @@ struct At {
 }
 
 static AT: OnceLock<At> = OnceLock::new();
+
+pub fn installed() -> bool {
+    AT.get().is_some()
+}
 
 fn at() -> &'static At {
     AT.get().expect("weather hooks installed before title runs")
@@ -946,6 +952,8 @@ extern "system" fn hook_update_dynamic() {
     let orig: extern "system" fn() =
         unsafe { std::mem::transmute(ORIG_UPDATE_DYNAMIC.load(Ordering::Acquire)) };
     orig();
+    // SAFETY: still on the title thread, immediately after its dynamic update.
+    unsafe { crate::rain::tick() };
 
     unsafe {
         if !weather_tables_ready(t) {
@@ -1084,24 +1092,23 @@ extern "system" fn hook_update_dynamic() {
 // Installation
 // ---------------------------------------------------------------------------
 
-/// Whether `BOGDY_WEATHER_FIX` asks for the fixes: opt-in, only when it is `1` or `on`
-/// (the F10 row "Dynamic weather fix" gives `on`).
+/// Whether `BOGDY_WEATHER_FIX` asks for the fixes: opt-in, only when it is `1`.
 ///
 /// The fixes patch a module of the title in memory and arm a season sync and a
 /// watchdog of their own, so they stay off until the user asks for them.
 fn parse_enabled(value: Option<&str>) -> bool {
-    value.is_some_and(|v| matches!(v.trim(), "1" | "on"))
+    value.is_some_and(|v| v.trim() == "1")
 }
 
 fn env_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| parse_enabled(bogdy_core::switches::var("BOGDY_WEATHER_FIX").as_deref()))
+    *ON.get_or_init(|| parse_enabled(std::env::var("BOGDY_WEATHER_FIX").ok().as_deref()))
 }
 
 /// Atomically places the 1 byte patch + 10 detours; if ANY site fails to patch
 /// or detour, rolls back every previously placed site and clears its original
 /// trampoline pointer so the title is never left half-patched (review fix on
-/// upstream PR #3715).
+/// LarpCity PR #3715).
 fn install_all_atomic<FPatch, FDetour, FRestore>(
     w: Weather,
     base: usize,
@@ -1293,7 +1300,6 @@ mod tests {
         assert!(!parse_enabled(Some("off")));
         assert!(!parse_enabled(Some("true")));
         assert!(parse_enabled(Some("1")));
-        assert!(parse_enabled(Some("on")));
         assert!(parse_enabled(Some(" 1 ")));
     }
 

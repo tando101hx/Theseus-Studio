@@ -216,6 +216,8 @@ pub(crate) fn prepare_host() {
 /// Host pipelines made, and created from their blobs, since the start.
 pub(crate) static MADE: AtomicU64 = AtomicU64::new(0);
 pub(crate) static LOADED: AtomicU64 = AtomicU64::new(0);
+/// The subset of successful loads that read a validated blob from disk.
+pub(super) static DISK_LOADED: AtomicU64 = AtomicU64::new(0);
 
 /// The pipeline creations running now: thread, what (load, make), the
 /// pipeline, and since when (`crate::host::now_us`).
@@ -267,8 +269,7 @@ impl Drop for Call {
 /// For the report when the host device is removed: the pipeline creations
 /// running at that moment.
 pub(crate) fn removal_note() -> String {
-    let calls = CALLS.lock().unwrap_or_else(|e| e.into_inner());
-    describe_calls(&calls, 0)
+    stall_snapshot(&CALLS)
 }
 
 /// The progress thread must not wait on a worker or format under its lock.
@@ -467,44 +468,12 @@ thread_local! {
     /// The last graphics or mesh pipeline name for the warm manifest
     /// on this thread ([`take_last_name`]).
     static LAST_NAME: RefCell<Option<String>> = const { RefCell::new(None) };
-    /// How [`pipeline`] last made one on this thread ([`take_last_how`]).
-    static LAST_HOW: std::cell::Cell<(Made, u64)> = const { std::cell::Cell::new((Made::Unknown, 0)) };
 }
 
 /// Takes the graphics or mesh pipeline name recorded for the warm manifest
 /// on this thread, whether made, loaded or passed over.
 pub(crate) fn take_last_name() -> Option<String> {
     LAST_NAME.with(|name| name.borrow_mut().take())
-}
-
-/// VIctory Bogdy V2.2: how a host pipeline was made ([`pipeline`]): created
-/// from its cached blob, or compiled without one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
-pub(crate) enum Made {
-    Unknown = 0,
-    FromBlob = 1,
-    Compiled = 2,
-}
-
-impl Made {
-    pub(crate) fn from_u8(v: u8) -> Self {
-        match v {
-            1 => Made::FromBlob,
-            2 => Made::Compiled,
-            _ => Made::Unknown,
-        }
-    }
-}
-
-/// Takes how [`pipeline`] last made one on this thread, and the
-/// microseconds in the driver's creation call (`Unknown, 0` if none since).
-pub(crate) fn take_last_how() -> (Made, u64) {
-    LAST_HOW.with(|how| how.replace((Made::Unknown, 0)))
-}
-
-fn note_how(how: Made, took: Duration) {
-    LAST_HOW.with(|h| h.set((how, u64::try_from(took.as_micros()).unwrap_or(u64::MAX))));
 }
 
 /// The folder this run's blobs are kept in, if a cache folder is configured.
@@ -559,10 +528,25 @@ pub(crate) fn on_disk(name: &str) -> bool {
     std::fs::metadata(path_of(dir, name)).is_ok_and(|m| m.is_file() && m.len() > HEADER as u64)
 }
 
+#[derive(Clone, Copy)]
+enum BlobSource {
+    Queued,
+    Disk,
+}
+
+impl BlobSource {
+    fn accepted(self, loaded: &AtomicU64, disk_loaded: &AtomicU64) {
+        loaded.fetch_add(1, Relaxed);
+        if matches!(self, Self::Disk) {
+            disk_loaded.fetch_add(1, Relaxed);
+        }
+    }
+}
+
 /// What [`read`] found for a pipeline.
 enum Found {
     /// The host's blob.
-    Blob(Arc<[u8]>),
+    Blob(Arc<[u8]>, BlobSource),
     /// No entry.
     Absent,
     /// An entry that is short, of another tag or whose hash does not match.
@@ -572,7 +556,7 @@ enum Found {
 /// The entry named `name`: still in the writer's queue, or on disk.
 fn read(name: &str) -> Found {
     if let Some(blob) = QUEUED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|q| q.get(name)) {
-        return Found::Blob(blob.clone());
+        return Found::Blob(blob.clone(), BlobSource::Queued);
     }
     let Some(dir) = entries() else { return Found::Absent };
     let _zone = bogdy_tracy::zone!("pipeline blob: read");
@@ -582,7 +566,7 @@ fn read(name: &str) -> Found {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Found::Absent,
         Err(_) => Found::Damaged,
         Ok(bytes) => validated_payload(&bytes)
-            .map_or(Found::Damaged, |payload| Found::Blob(Arc::from(payload))),
+            .map_or(Found::Damaged, |payload| Found::Blob(Arc::from(payload), BlobSource::Disk)),
     };
     COUNTS.read.add(began.elapsed());
     found
@@ -765,7 +749,7 @@ pub(super) fn pipeline(
     let kind = KINDS.iter().position(|&k| k == kind).unwrap_or(KINDS.len() - 1);
     let began = Instant::now();
     let (found, replace) = match read(name) {
-        Found::Blob(blob) => {
+        Found::Blob(blob, source) => {
             let created = Instant::now();
             let made = {
                 let _call = call("load", name);
@@ -774,9 +758,8 @@ pub(super) fn pipeline(
             match made {
                 Ok(pso) => {
                     COUNTS.with_blob[kind].add(created.elapsed());
-                    note_how(Made::FromBlob, created.elapsed());
                     COUNTS.blob_bytes[kind].fetch_add(blob.len() as u64, Relaxed);
-                    LOADED.fetch_add(1, Relaxed);
+                    source.accepted(&LOADED, &DISK_LOADED);
                     crate::host::trail(|| {
                         format!(
                             "pipeline blobs: created {} from its blob in {:.1} ms",
@@ -825,8 +808,8 @@ pub(super) fn pipeline(
         create(Attempt { name, cached: None })?
     };
     COUNTS.without[kind].add(created.elapsed());
-    note_how(Made::Compiled, created.elapsed());
     MADE.fetch_add(1, Relaxed);
+    crate::drivercache::uncached_pipeline_created();
     crate::host::trail(|| {
         format!(
             "pipeline blobs: made {} in {:.1} ms ({found})",
@@ -1225,32 +1208,43 @@ fn metadata_pending() -> bool {
 /// Cumulative shader-translation and pipeline-blob cache counts since start
 /// (`pending_writes` is the live writer queue depth). Non-destructive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct CacheSummary {
-    shader_hits: u64,
-    shader_misses: u64,
-    shader_store_failures: u64,
-    loaded_with_blob: u64,
-    made_without: u64,
-    no_entry: u64,
-    damaged: u64,
-    refused: u64,
-    written: u64,
-    pending_writes: u64,
-    write_failed: u64,
-    no_blob_from_host: u64,
-    not_kept_no_room: u64,
+pub(super) struct CacheSummary {
+    pub(super) shader_hits: u64,
+    pub(super) shader_misses: u64,
+    pub(super) shader_store_failures: u64,
+    pub(super) loaded_with_blob: u64,
+    pub(super) made_without: u64,
+    pub(super) no_entry: u64,
+    pub(super) damaged: u64,
+    pub(super) refused: u64,
+    pub(super) written: u64,
+    pub(super) pending_writes: u64,
+    pub(super) write_failed: u64,
+    pub(super) no_blob_from_host: u64,
+    pub(super) not_kept_no_room: u64,
+}
+
+pub(super) fn write_failures() -> u64 {
+    COUNTS.write_failed.load(Relaxed)
+}
+
+pub(super) fn cache_summary() -> CacheSummary {
+    let (shader_hits, shader_misses) = crate::shader_cache::counts();
+    COUNTS.cache_summary(
+        (shader_hits, shader_misses, crate::shader_cache::store_failures()),
+        LOADED.load(Relaxed),
+        MADE.load(Relaxed),
+        &REFUSED,
+    )
 }
 
 /// The first drain may occur either before or after the render-phase fence.
 /// Report cumulative totals at both, without draining counters or flushing the writer.
 pub(super) fn report_cache_reuse(checkpoint: &'static str) {
-    let (shader_hits, shader_misses) = crate::shader_cache::counts();
-    let summary = COUNTS.cache_summary(
-        (shader_hits, shader_misses, crate::shader_cache::store_failures()),
-        LOADED.load(Relaxed),
-        MADE.load(Relaxed),
-        &REFUSED,
-    );
+    let summary = cache_summary();
+    if let Some(session) = super::evidence::session() {
+        session.checkpoint(checkpoint);
+    }
     // Normal launcher logs use info. Distinguish a manifest refresh
     // from driver refusals or a cache that cannot be persisted.
     tracing::info!(
@@ -1286,11 +1280,6 @@ fn request_save() {
     // ([`run_writer`]); the job wakes one if all are idle.
     CREATED_WANTED.store(true, Release);
     send(Job::Created);
-}
-
-/// VIctory Bogdy: blobs still queued for the writer (`make::prepare`).
-pub(crate) fn writes_pending() -> u64 {
-    COUNTS.queue.load(Acquire)
 }
 
 /// At the end (`end_title`): waits up to 2 s for the
@@ -1366,6 +1355,37 @@ pub(crate) fn report() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queued_loads_are_not_disk_loads() {
+        let loaded = AtomicU64::new(0);
+        let disk = AtomicU64::new(0);
+        BlobSource::Queued.accepted(&loaded, &disk);
+        assert_eq!((loaded.load(Relaxed), disk.load(Relaxed)), (1, 0));
+        BlobSource::Disk.accepted(&loaded, &disk);
+        assert_eq!((loaded.load(Relaxed), disk.load(Relaxed)), (2, 1));
+    }
+
+    #[test]
+    fn rejected_queued_blob_retries_without_counting_a_load() {
+        let name = "test-refused-queued-blob";
+        let code = windows::core::HRESULT(0x8004_7a01u32 as i32);
+        let before = (LOADED.load(Relaxed), DISK_LOADED.load(Relaxed));
+        let attempts = RefCell::new(Vec::new());
+        QUEUED.lock().unwrap().get_or_insert_with(HashMap::new).insert(name.into(), Arc::from([7u8]));
+        let source = read(name);
+        let result = pipeline(name, "compute", |attempt| {
+            attempts.borrow_mut().push(attempt.cached.map(|bytes| bytes.to_vec()));
+            Err(windows::core::Error::from(code))
+        });
+        QUEUED.lock().unwrap().as_mut().unwrap().remove(name);
+        let refused = REFUSED.lock().unwrap().remove(&code.0);
+        assert!(matches!(source, Found::Blob(_, BlobSource::Queued)));
+        assert!(result.is_err());
+        assert_eq!(refused, Some(1));
+        assert_eq!(attempts.into_inner(), [Some(vec![7]), None]);
+        assert_eq!((LOADED.load(Relaxed), DISK_LOADED.load(Relaxed)), before);
+    }
 
     #[test]
     fn cache_summary_reads_cumulative_counters_without_resetting() {

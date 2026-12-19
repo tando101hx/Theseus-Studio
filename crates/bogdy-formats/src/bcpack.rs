@@ -1,4 +1,4 @@
-//! BCPack texture decoding via Sergey Aksenov's fast-bcpack (upstream #470).
+//! BCPack texture decoding via Sergey Aksenov's fast-bcpack (bogdy#470).
 //! BC2 needs separate tables that the title does not use.
 
 pub use fast_bcpack::{Error, TABLES_SIZE};

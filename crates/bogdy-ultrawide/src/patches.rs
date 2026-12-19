@@ -6,7 +6,7 @@
 use std::ffi::c_void;
 use std::path::PathBuf;
 
-use crate::options::{DisableUpscaling, Options, SAFEZONE_VANILLA_MIN};
+use crate::options::{DisableUpscaling, Options};
 use crate::sys::*;
 use crate::tiles;
 
@@ -142,53 +142,8 @@ fn menu_cave(w: u32, h: u32, s: f64, state: usize) -> Vec<u8> {
     }
     c.extend(hex("56574883ec68e9")); // the replaced entry: push rsi; push rdi; sub rsp, 0x68
     c.extend(rel(SETVP + 6, MENU_CAVE + c.len() + 4));
-    assert!(c.len() <= SAFEZONE_CAVE - MENU_CAVE, "past SAFEZONE_CAVE in .text page tail");
+    assert!(c.len() <= DEVICE_SLOT - MENU_CAVE, "past the end of the .text page tail");
     c
-}
-
-/// Safe zone slider range: widens Settings -> Display -> Safe Zone lower bound from 0.93 independently per axis
-/// while lowering UISafeZoneBox::SetSafeZone's 0.70 clamp (`0x22C2B50`).
-/// At `SAFEZONE_CAVE`: +0x00 [min_x, min_y, 1.0, 1.0] (4 f32), +0x10 clamp_x, +0x14 clamp_y, +0x18 hook stub.
-const SAFEZONE_CAVE: usize = 0x5F40D00;
-const SAFEZONE_VANILLA_CLAMP: f64 = 0.70;
-const SAFEZONE_MIN_DATA: usize = 0x6C591E4; // 0.93f in .data (SafeZone parMember min attribute, unique xref 0x3E37DC8)
-const SAFEZONE_SLIDER_STORE: usize = 0x2398522; // `vmovups [rsi+0x50], xmm0` storing [minX, minY, maxX, maxY]
-const SAFEZONE_CLAMP_X: usize = 0x22C2B57; // `vucomiss xmm1, [0x615A200]` in UISafeZoneBox::SetSafeZone
-const SAFEZONE_CLAMP_Y: usize = 0x22C2B65; // `vucomiss xmm2, [0x615A200]` in UISafeZoneBox::SetSafeZone
-const SAFEZONE_CLAMP_ORIG: usize = 0x615A200; // shared .rdata 0.70f
-
-fn safezone_bounds_cave(min_x: f64, min_y: f64) -> (Vec<u8>, usize, usize, usize) {
-    let mut a = Asm { at: SAFEZONE_CAVE, c: vec![], labels: vec![], fix: vec![] };
-    a.l("bounds");
-    for v in [min_x, min_y, 1.0, 1.0] {
-        a.c.extend(f32b(v));
-    }
-    a.l("clamp_x").c.extend(f32b(min_x.min(SAFEZONE_VANILLA_CLAMP)));
-    a.l("clamp_y").c.extend(f32b(min_y.min(SAFEZONE_VANILLA_CLAMP)));
-    a.l("code")
-        .j("c5f81005", "bounds") // vmovups xmm0, [bounds]
-        .b("c5f8114650") // vmovups [rsi+0x50], xmm0
-        .b("e9").to(SAFEZONE_SLIDER_STORE + 5);
-    a.resolve();
-    assert!(a.c.len() <= DEVICE_SLOT - SAFEZONE_CAVE, "past DEVICE_SLOT in .text page tail");
-    let (clamp_x, clamp_y, code) = (a.rva("clamp_x"), a.rva("clamp_y"), a.rva("code"));
-    (a.c, clamp_x, clamp_y, code)
-}
-
-fn safezone_range(min_x: f64, min_y: f64) -> Vec<Patch> {
-    let (cave, clamp_x, clamp_y, code) = safezone_bounds_cave(min_x, min_y);
-    let mut jmp = vec![0xe9];
-    jmp.extend(rel(code, SAFEZONE_SLIDER_STORE + 5));
-    let clamp = |at: usize, op: &str, to: usize| {
-        (at, [hex(op), rel(SAFEZONE_CLAMP_ORIG, at + 8).to_vec()].concat(), [hex(op), rel(to, at + 8).to_vec()].concat())
-    };
-    vec![
-        (SAFEZONE_CAVE, vec![0; cave.len()], cave),
-        (SAFEZONE_MIN_DATA, f32b(SAFEZONE_VANILLA_MIN).to_vec(), f32b(min_x.min(min_y)).to_vec()),
-        (SAFEZONE_SLIDER_STORE, hex("c5f8114650"), jmp),
-        clamp(SAFEZONE_CLAMP_X, "c5f82e0d", clamp_x),
-        clamp(SAFEZONE_CLAMP_Y, "c5f82e15", clamp_y),
-    ]
 }
 
 /// The settings' output size (+0x204/+0x208, from settings.xml, matched against the mode list) handed to the screen
@@ -250,10 +205,14 @@ fn pool_px(o: &Options) -> Option<u64> {
 /// BOGDY: whether its own capacities (`apps/bogdy` hooks: a 3840 MB write-combined heap committed on demand, a 2 GB
 /// page pool, the back-buffer block sized from the output) cover what this run would grow, so the Ultrawide toggle can
 /// run `hosted` like a 16:10 Resolution. The render-target heap grows with `pool_px` from the stock 2199 MB (fits
-/// 3840 MB up to ~14.4 M pixels); a native render (`disable_upscaling`) sizes the page pool past BOGDY's, so it stays
-/// with these patches.
+/// 3840 MB up to ~14.4 M pixels). Full native output fits only when neither render nor UI pools need to grow
+/// (@hodenbaer #2451). Game mode still owns its capacity hooks.
 pub fn host_covers(o: &Options) -> bool {
-    o.disable_upscaling == DisableUpscaling::Off && pool_px(o).is_none_or(|px| px <= 14_400_000)
+    match o.disable_upscaling {
+        DisableUpscaling::Off => pool_px(o).is_none_or(|px| px <= 14_400_000),
+        DisableUpscaling::Game => false,
+        DisableUpscaling::Full => o.res.is_some() && pool_px(o).is_none(),
+    }
 }
 
 /// Resolution and aspect: preset table, pool assert, UI composite projection, default viewport, in-game screen
@@ -291,18 +250,14 @@ fn resolution((rx, ry): (u32, u32), (uw, uh): (u32, u32), pool_px: Option<u64>, 
         let mut x_size = u64::from_le_bytes(x_cur[..].try_into().unwrap());
         if let Some(px) = pool_px {
             // Its allocator keeps the size in 32 bits (+0x554f6d3), so stay under 4 GB (8796 MB wrapped to 604 MB).
-            let raw_size = (x_size * px / (3840 * 2160) + 0xfffff) & !0xfffff;
-            x_size = raw_size.min(0xfff0_0000);
+            x_size = ((x_size * px / (3840 * 2160) + 0xfffff) & !0xfffff).min(0xfff0_0000);
             p.push((heap(0x50), x_cur, x_size.to_le_bytes().to_vec()));
             // Even 4 GB is not enough for native 8K (VICTORY_RENDER_SCALE=1). The target allocator (+0x193e1df) can take
             // title memory directly (+0x5f3fcc0) and only falls back to that heap when the call fails; the game picks
-            // that path per resource (flag 0x40, [rsi+0x45] bit 4) and frees by the heap bit it sets (+0x193e274).
-            // Only divert every target there when the grown heap actually hits the 4 GB cap: forcing it at 3440x1440
-            // native drew Scaleform UI gradient backgrounds and highlights invisible (VI-Ultrawide v0.1.10).
-            if raw_size >= 0xfff0_0000 {
-                p.push((0x193e1e3, hex("7514"), hex("eb14")));
-                p.push((0x193e202, hex("742c"), hex("9090")));
-            }
+            // that path per resource (flag 0x40, [rsi+0x45] bit 4) and frees by the heap bit it sets (+0x193e274), so
+            // send every target there first.
+            p.push((0x193e1e3, hex("7514"), hex("eb14")));
+            p.push((0x193e202, hex("742c"), hex("9090")));
             // The second pool (in 64 KB pages) grows in memory_only: its page array has to move first.
         }
         // Series S (row 0: 1277 MB) runs out at any custom output with the 4K-proportion UI (2560x1080: a 2 MB target, int3
@@ -471,7 +426,7 @@ fn loading_art() -> Vec<Patch> {
 /// Lighting past 4096 render px (tiles.rs), only for a render that wide: the game's D3D12XboxCreateDevice thunk jumps
 /// through a slot holding the mod's function instead of its import.
 const DEVICE_THUNK: usize = 0x5F3FD80;
-const DEVICE_SLOT: usize = 0x5F40FF0; // zero-filled .text tail, after SAFEZONE_CAVE
+const DEVICE_SLOT: usize = 0x5F40FF0; // zero-filled .text tail, after MENU_CAVE
 
 fn lighting(o: &Options, native: bool, hook: u64) -> Vec<Patch> {
     let Some((rx, _)) = o.res else { return vec![] };
@@ -569,9 +524,7 @@ fn hud_k(o: &Options) -> Option<f64> {
     if (k - 1.0).abs() > 1e-3 {
         return Some(k);
     }
-    // At exactly 4K proportions off 16:9 (e.g. 5120x2160) the unscaled UI drifts the pause map's cursor ring right
-    // instead of scrolling the map (#19); the scaled UI path keeps it centred, so lay it out 1% smaller.
-    // shortcut: 1.01 nudges onto the working path, find what the scaled path sets for the ring if 1x ever matters.
+    // VI-Ultrawide b97f616: the scaled UI path also aligns the pause map ring off 16:9.
     (rx * 9 != ry * 16).then_some(1.01)
 }
 
@@ -665,7 +618,7 @@ fn hud_stubs(w: u32, h: u32, k: f64, at: usize) -> (Vec<u8>, Vec<Patch>) {
         let chk = a.rva("chk");
         a.b("e8").to(chk).b("0f85").d(0); // call chk; jne native
         let j2 = a.c.len();
-        for (i, src) in [gs + target - UI_SIZE, target].into_iter().enumerate() {
+        for (i, src) in [gs + (target - UI_SIZE), target].into_iter().enumerate() {
             let here = a.c.len();
             let set = |a: &mut Asm, j: usize| a.c[j - 4..j].copy_from_slice(&((here - j) as u32).to_le_bytes());
             if i == 0 { set(&mut a, j0); } else { set(&mut a, j1); set(&mut a, j2); if let Some(j3) = j3 { set(&mut a, j3); } }
@@ -824,12 +777,22 @@ fn pause_map(a: &mut Asm, p: &mut Vec<Patch>, (w, h): (u32, u32), (sw, sh): (u32
     a.l("map_is").c.extend(f32b(1.0 / s));
 }
 
-/// Fresh executable memory within rel32 reach above the game image.
+/// The addresses [`alloc_near`] tries, nearest first on each side and all within rel32 reach of the whole image: above
+/// it, then below. Windows can load the game so high that nothing fits above it.
+fn near_addresses(base: usize, size: usize, bytes: usize) -> impl Iterator<Item = usize> {
+    const GRANULE: usize = 0x10000;
+    let above = (base + size).next_multiple_of(GRANULE);
+    let below = base - base % GRANULE;
+    let room = bytes.next_multiple_of(GRANULE);
+    (0..0x4000).map(move |i| above + i * GRANULE)
+        .chain((0..0x4000).map_while(move |i| below.checked_sub(room + i * GRANULE).filter(|&a| a >= GRANULE)))
+}
+
+/// Fresh executable memory within rel32 reach of the game image.
 fn alloc_near(base: usize, read: Read, bytes: usize) -> Option<usize> {
     let pe = u32::from_le_bytes(read(0x3c, 4)?.try_into().ok()?) as usize;
     let size = u32::from_le_bytes(read(pe + 0x50, 4)?.try_into().ok()?) as usize;
-    let start = (base + size + 0xffff) & !0xffff;
-    (0..0x4000).map(|i| start + i * 0x10000).find_map(|a| {
+    near_addresses(base, size, bytes).find_map(|a| {
         let p = unsafe { VirtualAlloc(a as *mut c_void, bytes, 0x3000, 0x40) }; // commit|reserve, rwx
         (!p.is_null()).then_some(p as usize)
     })
@@ -942,11 +905,6 @@ pub fn patch_list(o: &Options, read: Read) -> Result<Vec<Patch>, Vec<usize>> {
             }
         }
     }
-    if o.safezone_min_x.is_some() || o.safezone_min_y.is_some() {
-        let min_x = o.safezone_min_x.unwrap_or(SAFEZONE_VANILLA_MIN);
-        let min_y = o.safezone_min_y.unwrap_or(SAFEZONE_VANILLA_MIN);
-        p.extend(safezone_range(min_x, min_y));
-    }
     let bad = differing(&p, read);
     if bad.is_empty() { Ok(p) } else { Err(bad) }
 }
@@ -1034,11 +992,7 @@ fn version_ok(o: &Options, id: (u32, u32)) -> bool {
 
 /// True when the options ask for any patch at all.
 pub fn wanted(o: &Options) -> bool {
-    o.res.is_some()
-        || o.fov.is_some()
-        || o.disable_upscaling != DisableUpscaling::Off
-        || o.safezone_min_x.is_some()
-        || o.safezone_min_y.is_some()
+    o.res.is_some() || o.fov.is_some() || o.disable_upscaling != DisableUpscaling::Off
 }
 
 /// game_dir from victory.toml (VICTORY_CONFIG, the working directory, or next to this dll).
@@ -1165,7 +1119,7 @@ pub fn memory_patcher(o: Options) {
             // peek(), not a raw read: a plain read here crashed (0xc0000005) on Dar***.
             if m.state == 0x1000 && m.base == m.alloc && m.base != own && m.size >= 0x1000 && peek(m.base, 2).is_some_and(|b| b == b"MZ") {
                 let base = m.base;
-                let read = |rva: usize, n: usize| -> Option<Vec<u8>> { peek(base + rva, n) };
+                let read = |rva: usize, n: usize| -> Option<Vec<u8>> { peek(base.wrapping_add(rva), n) };
                 let Some(id) = image_id(&read).filter(|id| id.1 >= GAME_MIN_SIZE) else { addr = m.base + m.size.max(0x1000); continue };
                 let ok = match seen.iter().find(|s| s.0 == base && s.1 == id) {
                     Some(&(_, _, ok)) => ok,
@@ -1181,14 +1135,15 @@ pub fn memory_patcher(o: Options) {
                     hud_mem = alloc_near(base, &read, HUD_MEM).map(|m| (base, m));
                     if hud_mem.is_none() { eprintln!("uw: no memory near the game for the HUD scale"); }
                 }
-                let hud_at = hud_mem.filter(|h| h.0 == base).map(|h| h.1 - base);
+                // Memory below the image gets a negative RVA, held wrapped: rel() and the wrapping adds here take it.
+                let hud_at = hud_mem.filter(|h| h.0 == base).map(|h| h.1.wrapping_sub(base));
                 // BOGDY (`hosted`) grows the page pool itself.
                 if !pages_tried && !o.hosted && pool_px(&o).is_some() && read(0x1d488b1, 5) == Some(hex("be602c0000")) {
                     pages_tried = true;
                     pages_mem = alloc_near(base, &read, PAGES_MEM).map(|m| (base, m));
                     if pages_mem.is_none() { eprintln!("uw: no memory near the game for the page pool"); }
                 }
-                let pages_at = pages_mem.filter(|h| h.0 == base).map(|h| h.1 - base);
+                let pages_at = pages_mem.filter(|h| h.0 == base).map(|h| h.1.wrapping_sub(base));
                 // native: disable_upscaling, or the game's render scale is 1.0 already (a fork's VICTORY_RENDER_SCALE=1)
                 let native = o.disable_upscaling != DisableUpscaling::Off || full_render_scale(&read).is_some_and(|p| p.is_empty());
                 let mut extra = memory_only(&o, hud_at, pages_at);
@@ -1208,18 +1163,13 @@ pub fn memory_patcher(o: Options) {
                         eprintln!("uw: the host went on without the patches; none made");
                         return;
                     }
-                    if list.iter().any(|(at, _, _)| *at == SAFEZONE_CAVE) {
-                        let mx = o.safezone_min_x.unwrap_or(SAFEZONE_VANILLA_MIN);
-                        let my = o.safezone_min_y.unwrap_or(SAFEZONE_VANILLA_MIN);
-                        eprintln!("uw: safe zone slider min set to x={mx}, y={my} (vanilla {SAFEZONE_VANILLA_MIN})");
-                    }
                     tiles::GAME.store(base, std::sync::atomic::Ordering::Relaxed);
                     for (at, _, new) in &list {
-                        let mut old = 0u32;
+                        let (to, mut old) = (base.wrapping_add(*at), 0u32);
                         unsafe {
-                            VirtualProtect((base + at) as *mut c_void, new.len(), 0x40, &mut old);
-                            std::ptr::copy_nonoverlapping(new.as_ptr(), (base + at) as *mut u8, new.len());
-                            VirtualProtect((base + at) as *mut c_void, new.len(), old, &mut old);
+                            VirtualProtect(to as *mut c_void, new.len(), 0x40, &mut old);
+                            std::ptr::copy_nonoverlapping(new.as_ptr(), to as *mut u8, new.len());
+                            VirtualProtect(to as *mut c_void, new.len(), old, &mut old);
                         }
                     }
                     GATE.finish();
@@ -1284,6 +1234,67 @@ mod tests {
         assert_eq!(super::offsets(&(1..=10).collect::<Vec<_>>()), "0x1, 0x2, 0x3, 0x4, 0x5, 0x6, 0x7, 0x8 and 2 more");
     }
 
+    /// Where Windows put the game when the HUD scale was lost: 176 MB from the end of the address space.
+    const HIGH_BASE: usize = 0x7fff_f4f8_0000;
+    /// The end of what a process can allocate.
+    const USER_END: usize = 0x7fff_ffff_0000;
+
+    #[test]
+    fn memory_near_the_game_is_looked_for_below_it_too() {
+        let size = super::BUILDS[0].1 as usize;
+        for (base, bytes) in [(HIGH_BASE, super::HUD_MEM), (HIGH_BASE, super::PAGES_MEM), (0x1_4000_0000, super::PAGES_MEM), (0x2_0000, 0x1000)] {
+            let all: Vec<usize> = super::near_addresses(base, size, bytes).collect();
+            assert!(all[0] >= base + size, "above the game first");
+            assert!(all.iter().all(|a| *a >= 0x10000 && a % 0x10000 == 0 && (a + bytes <= base || *a >= base + size)));
+            // rel32 reaches both ways between any byte of the block and any byte of the image.
+            let (low, high) = (*all.iter().min().unwrap(), all.iter().max().unwrap() + bytes);
+            assert!(base + size - low.min(base) < 1 << 31 && high - base < 1 << 31);
+        }
+        let usable: Vec<usize> = super::near_addresses(HIGH_BASE, size, super::HUD_MEM)
+            .filter(|a| a + super::HUD_MEM <= USER_END).collect();
+        assert!(!usable.is_empty() && usable.iter().all(|a| *a < HIGH_BASE), "nothing fits above: {:#x?}", usable.first());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_game_at_the_top_of_the_address_space_still_gets_its_memory() {
+        // A header with only the image size; alloc_near reads nothing else.
+        let size = super::BUILDS[0].1;
+        let read = |rva: usize, _: usize| Some(match rva { 0x3c => 0x80u32, 0xd0 => size, _ => 0 }.to_le_bytes().to_vec());
+        let at = super::alloc_near(HIGH_BASE, &read, super::HUD_MEM).expect("memory near the game");
+        assert!(at + super::HUD_MEM <= HIGH_BASE);
+        let byte = at as *mut u8;
+        // SAFETY: the block just allocated, and nothing else has it.
+        unsafe {
+            byte.write_volatile(0xc3);
+            assert_eq!(byte.read_volatile(), 0xc3);
+        }
+    }
+
+    #[test]
+    fn the_hud_stubs_reach_the_game_from_below_it() {
+        let (w, h, k) = (1920, 1200, 2.0);
+        let base = HIGH_BASE;
+        let dest = |at: usize, code: &[u8], i: usize| { // where the rel32 at code[i] leads
+            let next = base.wrapping_add(at) + i + 4;
+            next.wrapping_add_signed(i32::from_le_bytes(code[i..i + 4].try_into().unwrap()) as isize)
+        };
+        for block in [base - 0x10000, base - 0x4000 * 0x10000, base + super::BUILDS[0].1 as usize + 0x3000] {
+            let at = block.wrapping_sub(base);
+            let (code, sites) = super::hud_stubs(w, h, k, at);
+            let mut stubs = 0;
+            for (site, old, new) in sites.iter().filter(|s| super::HUD_SITES.iter().any(|h| h.0 == s.0)) {
+                let stub = dest(*site, new, 1);
+                assert!((block..block + code.len()).contains(&stub), "{site:#x} jumps to {stub:#x}");
+                // Each stub ends with the game's own load, then the jump back past it.
+                let back = (stub - block..code.len().saturating_sub(4)).find(|&i| code[i] == 0xe9 && dest(at, &code, i + 1) == base + site + old.len());
+                assert!(back.is_some(), "{site:#x} never returns");
+                stubs += 1;
+            }
+            assert_eq!(stubs, super::HUD_SITES.len());
+        }
+    }
+
     #[test]
     fn pools_grow_only_past_what_was_verified() {
         let o = |res, hud_scale, disable| crate::options::Options { res: Some(res), hud_scale, disable_upscaling: if disable { crate::options::DisableUpscaling::Full } else { crate::options::DisableUpscaling::Off }, ..Default::default() };
@@ -1312,6 +1323,8 @@ mod tests {
         assert!(super::host_covers(&o((5120, 1440), false)), "32:9 1440p");
         assert!(super::host_covers(&o((5120, 2160), false)), "21:9 2160p: render-target heap ~2.9 GB, under 3840 MB");
         assert!(!super::host_covers(&o((7680, 2160), false)), "32:9 2160p: past BOGDY's heap");
+        assert!(super::host_covers(&o((2560, 1440), true)));
+        assert!(!super::host_covers(&o((2562, 1440), true)));
         assert!(!super::host_covers(&o((3440, 1440), true)), "native render: the page pool stays with the mod");
         assert!(!super::host_covers(&Options { disable_upscaling: DisableUpscaling::Game, ..o((3440, 1440), false) }));
         assert!(super::host_covers(&Options::default()), "no resolution: nothing to grow");
@@ -1440,87 +1453,6 @@ mod tests {
         assert_eq!(patches[1], (0x007e_9426, super::hex("909090"), super::hex("0f45c1")));
         assert_eq!(patches[2].0, 0x028e_f69a);
         assert_eq!(super::disable_fsr_4k(&read, false).len(), 4);
-    }
-
-    #[test]
-    fn safezone_range_patches_slider_and_clamps_independently() {
-        assert!(super::patch_list(&crate::options::Options::default(), &|_, _| None).unwrap().is_empty());
-
-        let o = crate::options::Options { safezone_min_x: Some(0.5), ..Default::default() };
-        assert!(super::wanted(&o));
-        assert!(super::memory_only(&o, None, None).is_empty());
-
-        let Err(missing) = super::patch_list(&o, &|_, _| None) else { panic!("expected Err when unmapped") };
-        assert_eq!(missing, vec![
-            super::SAFEZONE_CAVE,
-            super::SAFEZONE_MIN_DATA,
-            super::SAFEZONE_SLIDER_STORE,
-            super::SAFEZONE_CLAMP_X,
-            super::SAFEZONE_CLAMP_Y,
-        ]);
-
-        let read = |rva: usize, n: usize| match rva {
-            super::SAFEZONE_CAVE => Some(vec![0; n]),
-            super::SAFEZONE_MIN_DATA => Some(super::hex("7b146e3f")),
-            super::SAFEZONE_SLIDER_STORE => Some(super::hex("c5f8114650")),
-            super::SAFEZONE_CLAMP_X => Some(super::hex("c5f82e0da176e903")),
-            super::SAFEZONE_CLAMP_Y => Some(super::hex("c5f82e159376e903")),
-            _ => None,
-        };
-        let p = super::patch_list(&o, &read).unwrap();
-        assert_eq!(p.len(), 5);
-        assert_eq!(p[0].0, super::SAFEZONE_CAVE);
-        let cave = &p[0].2;
-        assert!(super::MENU_CAVE + super::menu_cave(3440, 1440, 1.5, 1).len() <= super::SAFEZONE_CAVE);
-        assert!(super::SAFEZONE_CAVE + cave.len() <= super::DEVICE_SLOT);
-        assert_eq!(&cave[0x00..0x04], &0.5f32.to_le_bytes());
-        assert_eq!(&cave[0x04..0x08], &(0.93f32).to_le_bytes());
-        assert_eq!(&cave[0x08..0x0c], &1.0f32.to_le_bytes());
-        assert_eq!(&cave[0x0c..0x10], &1.0f32.to_le_bytes());
-        assert_eq!(&cave[0x10..0x14], &0.5f32.to_le_bytes());
-        assert_eq!(&cave[0x14..0x18], &(0.7f32).to_le_bytes());
-        assert_eq!(&cave[0x18..0x20], &[super::hex("c5f81005"), super::rel(super::SAFEZONE_CAVE, super::SAFEZONE_CAVE + 0x20).to_vec()].concat()[..]);
-        assert_eq!(&cave[0x20..0x25], &super::hex("c5f8114650")[..]);
-        let jmp_disp = i32::from_le_bytes(cave[cave.len() - 4..].try_into().unwrap()) as i64;
-        assert_eq!(jmp_disp, (super::SAFEZONE_SLIDER_STORE + 5) as i64 - (super::SAFEZONE_CAVE + cave.len()) as i64);
-
-        assert_eq!(p[1], (super::SAFEZONE_MIN_DATA, super::hex("7b146e3f"), 0.5f32.to_le_bytes().to_vec()));
-        let mut expected_store_jmp = vec![0xe9];
-        expected_store_jmp.extend(super::rel(super::SAFEZONE_CAVE + 0x18, super::SAFEZONE_SLIDER_STORE + 5));
-        assert_eq!(p[2], (super::SAFEZONE_SLIDER_STORE, super::hex("c5f8114650"), expected_store_jmp));
-        assert_eq!(p[3], (
-            super::SAFEZONE_CLAMP_X,
-            super::hex("c5f82e0da176e903"),
-            [super::hex("c5f82e0d"), super::rel(super::SAFEZONE_CAVE + 0x10, super::SAFEZONE_CLAMP_X + 8).to_vec()].concat(),
-        ));
-        assert_eq!(p[4], (
-            super::SAFEZONE_CLAMP_Y,
-            super::hex("c5f82e159376e903"),
-            [super::hex("c5f82e15"), super::rel(super::SAFEZONE_CAVE + 0x14, super::SAFEZONE_CLAMP_Y + 8).to_vec()].concat(),
-        ));
-
-        let high = crate::options::Options { safezone_min_x: Some(0.85), ..Default::default() };
-        let ph = super::patch_list(&high, &read).unwrap();
-        assert_eq!(ph[1].2, 0.85f32.to_le_bytes().to_vec());
-        assert_eq!(&ph[0].2[0x00..0x08], &[0.85f32.to_le_bytes(), (0.93f32).to_le_bytes()].concat());
-        assert_eq!(&ph[0].2[0x10..0x18], &[(0.7f32).to_le_bytes(), (0.7f32).to_le_bytes()].concat());
-
-        let y_only = crate::options::Options { safezone_min_y: Some(0.6), ..Default::default() };
-        let py = super::patch_list(&y_only, &read).unwrap();
-        assert_eq!(py[1].2, 0.6f32.to_le_bytes().to_vec());
-        assert_eq!(&py[0].2[0x00..0x18], &[
-            (0.93f32).to_le_bytes(),
-            0.6f32.to_le_bytes(),
-            1.0f32.to_le_bytes(),
-            1.0f32.to_le_bytes(),
-            (0.7f32).to_le_bytes(),
-            0.6f32.to_le_bytes(),
-        ].concat());
-
-        let both = crate::options::Options { safezone_min_x: Some(0.5), safezone_min_y: Some(0.4), ..Default::default() };
-        let pb = super::patch_list(&both, &read).unwrap();
-        assert_eq!(pb[1].2, 0.4f32.to_le_bytes().to_vec());
-        assert_eq!(&pb[0].2[0x10..0x18], &[0.5f32.to_le_bytes(), 0.4f32.to_le_bytes()].concat());
     }
 }
 

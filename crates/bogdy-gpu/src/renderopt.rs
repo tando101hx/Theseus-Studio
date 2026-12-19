@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, TryLockError};
 
-use windows::Win32::Graphics::Direct3D12::{D3D12_RESOURCE_DIMENSION_BUFFER, ID3D12Resource};
+use windows::Win32::Graphics::Direct3D12::{D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_BUFFER, ID3D12Resource};
 
 fn enabled(var: &str) -> bool {
     // The other render options remain opt-in. They are independent of slot locking.
@@ -15,68 +15,22 @@ pub(crate) fn release_held() -> bool {
 }
 
 // Streaming bursts can touch several thousand descriptors in one drain.
-// The mapping is fixed for each heap's entire lifetime. Mode 2 (default) hashes
-// into at most 16384 cache-line-sized locks (1 MiB per large heap), mode 1 uses
-// at most 1024, and mode 0 keeps the original 64 low-bit locks.
-const LOW_STRIPES: usize = 64;
+// Allocate the padded locks directly on the heap (256 KiB at most).
+const STRIPES: usize = 4096;
+
+#[inline]
+fn stripe_at(index: u32, len: usize) -> usize {
+    if len == STRIPES {
+        (index.wrapping_mul(0x9e37_79b1) >> (u32::BITS - STRIPES.ilog2())) as usize
+    } else {
+        index as usize % len
+    }
+}
 
 #[repr(align(64))]
 struct Stripe(Mutex<()>);
 
-pub(crate) struct Stripes {
-    bits: u32,
-    hash: bool,
-}
-
-impl Stripes {
-    fn new(count: usize, mode: u8) -> Self {
-        let cap = match mode {
-            1 => 10,
-            2 => 14,
-            _ => 6,
-        };
-        let bits = count
-            .min(1 << cap)
-            .next_power_of_two()
-            .trailing_zeros()
-            .clamp(6, cap);
-        Self { bits, hash: cap != 6 }
-    }
-
-    fn len(&self) -> usize {
-        1usize << self.bits
-    }
-
-    #[inline]
-    fn at(&self, index: u32) -> usize {
-        if self.hash {
-            (index.wrapping_mul(0x9e37_79b1) >> (32 - self.bits)) as usize
-        } else {
-            index as usize & (LOW_STRIPES - 1)
-        }
-    }
-}
-
-fn parse_descriptor_stripes_mode(raw: Option<&str>) -> u8 {
-    match raw.map(str::trim) {
-        Some("0") => 0,
-        Some("1") => 1,
-        _ => 2,
-    }
-}
-
-fn descriptor_stripes_mode() -> u8 {
-    static MODE: OnceLock<u8> = OnceLock::new();
-    *MODE.get_or_init(|| {
-        let raw = std::env::var("BOGDY_DESCRIPTOR_STRIPES").ok();
-        let mode = parse_descriptor_stripes_mode(raw.as_deref());
-        tracing::info!(mode, "descriptor heaps: lock stripe mode initialized (BOGDY_DESCRIPTOR_STRIPES)");
-        mode
-    })
-}
-
 pub(crate) struct Striped {
-    stripes: Stripes,
     locks: Box<[Stripe]>,
     keys: Box<[AtomicU64]>,
 }
@@ -108,41 +62,38 @@ impl Made {
         Self::with_stripes(count, striped)
     }
 
-    fn with_mode(count: usize, mode: u8) -> Self {
-        let stripes = Stripes::new(count, mode);
-        Self::Striped(Box::new(Striped {
-            locks: (0..stripes.len()).map(|_| Stripe(Mutex::new(()))).collect(),
-            keys: (0..count).map(|_| AtomicU64::new(0)).collect(),
-            stripes,
-        }))
-    }
-
     fn with_stripes(count: usize, striped: bool) -> Self {
-        if striped { Self::with_mode(count, descriptor_stripes_mode()) } else { Self::Single(Mutex::new(vec![0; count])) }
+        if striped {
+            Self::Striped(Box::new(Striped {
+                locks: (0..count.min(STRIPES)).map(|_| Stripe(Mutex::new(()))).collect(),
+                keys: (0..count).map(|_| AtomicU64::new(0)).collect(),
+            }))
+        } else {
+            Self::Single(Mutex::new(vec![0; count]))
+        }
     }
 
     pub(crate) fn lock(&self, index: u32) -> MadeSlot<'_> {
-        let index = index as usize;
         match self {
-            Self::Single(keys) => MadeSlot::Single(lock(keys), index),
+            Self::Single(keys) => MadeSlot::Single(lock(keys), index as usize),
             Self::Striped(table) => MadeSlot::Striped {
-                _lock: lock(&table.locks[table.stripes.at(index as u32)].0),
-                key: &table.keys[index],
+                _lock: lock(&table.locks[stripe_at(index, table.locks.len())].0),
+                key: &table.keys[index as usize],
             },
         }
     }
 
     pub(crate) fn try_lock(&self, index: u32) -> Option<MadeSlot<'_>> {
-        let index = index as usize;
         match self {
-            Self::Single(keys) => Some(MadeSlot::Single(try_lock(keys)?, index)),
+            Self::Single(keys) => Some(MadeSlot::Single(try_lock(keys)?, index as usize)),
             Self::Striped(table) => Some(MadeSlot::Striped {
-                _lock: try_lock(&table.locks[table.stripes.at(index as u32)].0)?,
-                key: &table.keys[index],
+                _lock: try_lock(&table.locks[stripe_at(index, table.locks.len())].0)?,
+                key: &table.keys[index as usize],
             }),
         }
     }
 }
+
 impl MadeSlot<'_> {
     pub(crate) fn get(&self) -> u64 {
         match self {
@@ -161,24 +112,45 @@ impl MadeSlot<'_> {
 
 #[cfg(test)]
 mod made_tests {
-    use super::{Made, Stripes};
+    use super::{Made, STRIPES, stripe_at};
+
+    #[test]
+    fn hashed_4096_stripes_spread_power_of_two_strides_and_match_lock_try_lock() {
+        for stride in [64, 4096] {
+            let mut seen = [false; STRIPES];
+            for i in 0..256 {
+                seen[stripe_at(i * stride, STRIPES)] = true;
+            }
+            assert!(seen.into_iter().filter(|&hit| hit).count() > 200);
+        }
+        for len in [17, STRIPES + 1] {
+            let made = Made::with_stripes(len, true);
+            for i in 0..len as u32 {
+                let guard = made.lock(i);
+                assert!(made.try_lock(i).is_none());
+                drop(guard);
+                assert!(made.try_lock(i).is_some());
+            }
+        }
+    }
 
     #[test]
     fn unrelated_slots_can_progress_without_exposing_a_write_in_flight() {
-        let made = Made::with_mode(257, 2);
+        let made = Made::with_stripes(STRIPES + 1, true);
         let mut first = made.lock(0);
         first.set(0x1234_5678_9abc_def0);
         std::thread::scope(|scope| {
             scope.spawn(|| {
                 assert!(made.try_lock(0).is_none());
+                assert!(made.try_lock(STRIPES as u32).is_some());
                 made.try_lock(1).expect("independent slot").set(123);
             });
         });
         drop(first);
-        made.lock(2).set(456);
+        made.lock(STRIPES as u32).set(456);
         assert_eq!(made.lock(0).get(), 0x1234_5678_9abc_def0);
         assert_eq!(made.lock(1).get(), 123);
-        assert_eq!(made.lock(2).get(), 456);
+        assert_eq!(made.lock(STRIPES as u32).get(), 456);
     }
 
     #[test]
@@ -193,37 +165,8 @@ mod made_tests {
         assert_eq!(made.lock(0).get(), 42);
         assert_eq!(made.lock(1).get(), 0);
     }
-
-    #[test]
-    fn descriptor_stripes_are_bounded_and_spread_regular_strides() {
-        for size in [0, 1, 63, 128, 4096, 1_000_000, u32::MAX as usize] {
-            for mode in [0, 1, 2] {
-                let map = Stripes::new(size, mode);
-                assert!((64..=16_384).contains(&map.len()));
-                for i in 0..10_000 {
-                    assert!(map.at(i) < map.len());
-                }
-                if mode == 0 {
-                    assert_eq!(map.at(128), 0);
-                }
-            }
-        }
-        let m = Stripes::new(1 << 20, 2);
-        assert!((0..256).map(|i| m.at(i * 64)).collect::<std::collections::HashSet<_>>().len() > 200);
-    }
-
-    #[test]
-    fn descriptor_stripes_env_trims_whitespace_and_defaults_to_two() {
-        assert_eq!(super::parse_descriptor_stripes_mode(None), 2);
-        assert_eq!(super::parse_descriptor_stripes_mode(Some("")), 2);
-        assert_eq!(super::parse_descriptor_stripes_mode(Some("   ")), 2);
-        assert_eq!(super::parse_descriptor_stripes_mode(Some("0")), 0);
-        assert_eq!(super::parse_descriptor_stripes_mode(Some("1")), 1);
-        assert_eq!(super::parse_descriptor_stripes_mode(Some("2")), 2);
-        assert_eq!(super::parse_descriptor_stripes_mode(Some(" 2 \r\n")), 2);
-        assert_eq!(super::parse_descriptor_stripes_mode(Some("invalid")), 2);
-    }
 }
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -287,7 +230,7 @@ const MOST_OBJECTS: usize = 16_384;
 const MOST_BYTES: u64 = 64 << 20;
 const SLICE: usize = 256;
 
-struct Reaped {
+pub(crate) struct Reaped {
     resource: ID3D12Resource,
     bytes: u64,
 }
@@ -307,17 +250,18 @@ static BACKLOG: Mutex<Backlog> = Mutex::new(Backlog {
 });
 static WAKE: Condvar = Condvar::new();
 
-fn last_bytes(resource: &ID3D12Resource) -> u64 {
-    if crate::host::references(resource) != 1 {
-        return 0;
+impl Reaped {
+    pub(crate) fn new(resource: ID3D12Resource, desc: &D3D12_RESOURCE_DESC) -> Self {
+        let bytes = if crate::host::references(&resource) != 1 {
+            0
+        } else if desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER {
+            desc.Width
+        } else {
+            let texels = desc.Width * u64::from(desc.Height) * u64::from(desc.DepthOrArraySize);
+            texels * 4 * if desc.MipLevels > 1 { 4 } else { 3 } / 3
+        };
+        Self { resource, bytes }
     }
-    // SAFETY: a live resource.
-    let desc = unsafe { resource.GetDesc() };
-    if desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER {
-        return desc.Width;
-    }
-    let texels = desc.Width * u64::from(desc.Height) * u64::from(desc.DepthOrArraySize);
-    texels * 4 * if desc.MipLevels > 1 { 4 } else { 3 } / 3
 }
 
 fn reaper() {
@@ -343,7 +287,6 @@ fn reaper() {
         for item in slice.drain(..) {
             drop(item.resource);
         }
-        crate::host::invalidate_target_views();
         {
             let mut backlog = lock(&BACKLOG);
             backlog.objects -= count;
@@ -355,11 +298,7 @@ fn reaper() {
 
 /// Drop fence-complete resources on the worker whenever its backlog has
 /// room. A full backlog or unavailable worker falls back to dropping here.
-pub(crate) fn reap(resources: impl IntoIterator<Item = ID3D12Resource>) {
-    let mut resources = resources.into_iter().peekable();
-    if resources.peek().is_none() {
-        return;
-    }
+pub(crate) fn reap(items: Vec<Reaped>) {
     static STARTED: OnceLock<bool> = OnceLock::new();
     if !*STARTED.get_or_init(|| {
         std::thread::Builder::new()
@@ -372,12 +311,6 @@ pub(crate) fn reap(resources: impl IntoIterator<Item = ID3D12Resource>) {
     }) {
         return;
     }
-    let items: Vec<_> = resources
-        .map(|resource| Reaped {
-            bytes: last_bytes(&resource),
-            resource,
-        })
-        .collect();
     let mut overflow = Vec::new();
     let mut backlog = lock(&BACKLOG);
     for item in items {

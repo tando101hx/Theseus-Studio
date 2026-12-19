@@ -21,7 +21,7 @@ pub const BUILT_IN: &str = "pass:29/28/28/28/34/28,albedo:0,specular:2f0sq,norma
 const FFX_HDR: u32 = 1 << 0;
 const GIVE_UP_AFTER: u64 = 30;
 
-// upstream 94e3ef8 lets fades reuse guides for up to 600 frames. These
+// Tequila 94e3ef8 lets fades reuse guides for up to 600 frames. These
 // caches hold title addresses, not resource identities. Allow a tighter
 // window but never extend the existing four-frame lifetime.
 const MAX_FRESH_FRAMES: u64 = 4;
@@ -76,7 +76,7 @@ pub fn asked() -> bool {
         2 => true,
         _ => {
             static ENV: OnceLock<bool> = OnceLock::new();
-            *ENV.get_or_init(|| env_flag("BOGDY_RR").unwrap_or(false))
+            *ENV.get_or_init(|| env_flag("BOGDY_RR").or_else(|| env_flag("DARNER_RR")).unwrap_or(false))
         }
     }
 }
@@ -279,6 +279,7 @@ fn map() -> Option<Result<&'static Map, &'static str>> {
     static MAP: OnceLock<Option<Result<Map, String>>> = OnceLock::new();
     MAP.get_or_init(|| {
         let raw = std::env::var("BOGDY_RR_GBUFFER")
+            .or_else(|_| std::env::var("DARNER_RR_GBUFFER"))
             .ok();
         let spec = raw.as_deref().unwrap_or(BUILT_IN).trim();
         if spec.eq_ignore_ascii_case("none") {
@@ -353,25 +354,25 @@ pub(crate) fn note_hit_distance(resource: usize) {
     *HIT.lock().unwrap_or_else(|e| e.into_inner()) = Some((resource, crate::queue::presented() + 1));
 }
 
-/// Whether `BOGDY_RR_<name>` turns a part of the
+/// Whether `BOGDY_RR_<name>` (or `DARNER_RR_<name>`) turns a part of the
 /// guides off: read once, as the environment is the launch's.
-fn turned_off(cell: &OnceLock<bool>, name: &str) -> bool {
-    *cell.get_or_init(|| env_flag(name) == Some(false))
+fn turned_off(cell: &OnceLock<bool>, bogdy: &str, darner: Option<&str>) -> bool {
+    *cell.get_or_init(|| env_flag(bogdy).or_else(|| darner.and_then(env_flag)) == Some(false))
 }
 
 fn camera_off() -> bool {
     static OFF: OnceLock<bool> = OnceLock::new();
-    turned_off(&OFF, "BOGDY_RR_CAMERA")
+    turned_off(&OFF, "BOGDY_RR_CAMERA", None)
 }
 
 fn translation_off() -> bool {
     static OFF: OnceLock<bool> = OnceLock::new();
-    turned_off(&OFF, "BOGDY_RR_TRANSLATION")
+    turned_off(&OFF, "BOGDY_RR_TRANSLATION", None)
 }
 
 fn hit_off() -> bool {
     static OFF: OnceLock<bool> = OnceLock::new();
-    turned_off(&OFF, "BOGDY_RR_HIT")
+    turned_off(&OFF, "BOGDY_RR_HIT", Some("DARNER_RR_HIT"))
 }
 
 fn view(fresh: &std::ops::RangeInclusive<u64>) -> Option<View> {

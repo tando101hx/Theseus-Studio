@@ -16,12 +16,14 @@ bogdy-formats.workspace = true
 bogdy-game.workspace = true
 bogdy-deflate.workspace = true
 bogdy-opus.workspace = true
+# Not in the workspace's Cargo.toml: that file is part of the shader cache's identity.
+bogdy-overlay = { path = "../bogdy-overlay" }
 opus-pure.workspace = true
 zlib-rs.workspace = true
 blake3.workspace = true
 tracing.workspace = true
 bogdy-tracy.workspace = true
-# DualSense audio haptics (`gameinput/haptics.rs`, from upstream).
+# DualSense audio haptics (`gameinput/haptics.rs`, from bogdycity/bogdy).
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Media_Audio",

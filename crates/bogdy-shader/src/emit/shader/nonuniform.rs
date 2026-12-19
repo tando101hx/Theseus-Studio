@@ -44,9 +44,9 @@ impl Policy {
         }
     }
 
-    fn applies(&self, hash: u64, amd: bool, _rdna2: bool) -> bool {
+    fn applies(&self, hash: u64, amd: bool, rdna2: bool) -> bool {
         hash != 0
-            && ((self.include_default && hash == RDNA2_PROGRAM && amd)
+            && ((self.include_default && hash == RDNA2_PROGRAM && amd && rdna2)
                 || self.hashes.contains(&hash))
     }
 }
@@ -85,7 +85,7 @@ mod tests {
             let policy = Policy::parse(value);
             assert!(policy.applies(RDNA2_PROGRAM, true, true));
             assert!(!policy.applies(OTHER, true, true));
-            assert!(policy.applies(RDNA2_PROGRAM, true, false));
+            assert!(!policy.applies(RDNA2_PROGRAM, true, false));
             assert!(!policy.applies(RDNA2_PROGRAM, false, true));
         }
     }

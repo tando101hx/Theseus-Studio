@@ -171,8 +171,6 @@ fn should_bypass_auto_center() -> bool {
 }
 
 /// Updates the live vehicle camera auto-center mode (`F10 -> Controls`).
-/// The player's choice wins over the launcher's start value for the rest of
-/// the run (it is saved to `bindings.ini`; the launcher only sends on/off).
 pub fn set_auto_center_mode(mode: AutoCenterMode) {
     AUTO_CENTER_MODE.store(mode as u8, Ordering::Release);
 }
@@ -243,7 +241,7 @@ pub fn install_for(blake3_hex: &str, base: usize) {
     // Always record `BASE` and install the auto-center hook when `bindings.ini` is
     // active so `KeyboardDriving` and `VehicleAutoCenter` toggle 100% live in F10.
     BASE.store(base, Ordering::Release);
-    AUTO_CENTER_MODE.store(launcher_auto_center().unwrap_or(cfg.auto_center) as u8, Ordering::Release);
+    AUTO_CENTER_MODE.store(cfg.auto_center as u8, Ordering::Release);
     if cfg.keyboard_driving {
         KEYBOARD_DRIVING.store(true, Ordering::Relaxed);
         tracing::info!(
@@ -306,7 +304,7 @@ unsafe extern "C" fn ac_entered(regs: *mut Regs) {
 
 unsafe extern "C" fn ac_returned(_rax: u64, slot: *mut u64) {
     let Some((ret, ac, heading, pitch)) = AC_CALLS.with(|c| c.borrow_mut().pop()) else {
-        std::process::abort();
+        crate::abort_lost_return("ac_returned");
     };
     // SAFETY: `after_stub`'s return slot.
     unsafe { *slot = ret };
@@ -947,17 +945,4 @@ mod tests {
             assert!(!veh_has_tag(base, veh_handle, VEH_TAG_WHEELCHAIR));
         }
     }
-}
-
-/// VIctory Bogdy (launcher option): `BOGDY_VEHICLE_AUTO_CENTER` (`on`/`off`/`auto`)
-/// wins over `bindings.ini`'s `VehicleAutoCenter` when set; F8 still cycles live.
-pub fn launcher_auto_center() -> Option<AutoCenterMode> {
-    static MODE: std::sync::OnceLock<Option<AutoCenterMode>> = std::sync::OnceLock::new();
-    *MODE.get_or_init(|| {
-        let mode = std::env::var("BOGDY_VEHICLE_AUTO_CENTER").ok().as_deref().and_then(AutoCenterMode::parse);
-        if let Some(mode) = mode {
-            tracing::info!(?mode, "vehicle camera auto-center from the launcher (BOGDY_VEHICLE_AUTO_CENTER)");
-        }
-        mode
-    })
 }

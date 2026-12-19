@@ -234,6 +234,11 @@ static REFUSED: [AtomicU64; CLASSES] = [const { AtomicU64::new(0) }; CLASSES];
 static MAPS: [AtomicU64; CLASSES] = [const { AtomicU64::new(0) }; CLASSES];
 static UNMAPS: [AtomicU64; CLASSES] = [const { AtomicU64::new(0) }; CLASSES];
 
+/// Backing bytes, including idle chunks that have not been unmapped yet.
+pub(crate) fn held(class: Class) -> u64 {
+    HELD[class as usize].load(Ordering::Relaxed)
+}
+
 /// The device's tiled resources tier (0 where it is not known).
 fn tier(device: &ID3D12Device) -> i32 {
     let known = TIER.load(Ordering::Relaxed);
@@ -248,10 +253,7 @@ fn tier(device: &ID3D12Device) -> i32 {
     let mut tier = if asked.is_ok() { options.TiledResourcesTier.0 } else { 0 };
     // NVIDIA's driver can exhaust GPU address mappings under vkd3d
     // (PR #204). Leave Radeon and native Windows on their existing path.
-    let whole = std::env::var("BOGDY_WINE_NO_SPARSE").map_or_else(
-        |_| crate::host::on_wine() && bogdy_shader::emit::host_nvidia(),
-        |v| v.trim() != "0",
-    );
+    let whole = crate::vendor::policy().whole_buffers;
     if whole && tier >= D3D12_TILED_RESOURCES_TIER_1.0 {
         tracing::info!(tier, "BOGDY_WINE_NO_SPARSE: using whole buffers");
         TIER.store(0, Ordering::Relaxed);
@@ -671,7 +673,7 @@ pub(crate) fn counts(class: Class) -> Counts {
         tier: TIER.load(Ordering::Relaxed).max(0),
         buffers: get(&BUFFERS),
         reserved: get(&RESERVED),
-        held: get(&HELD),
+        held: held(class),
         mapped: get(&MAPPED),
         whole: get(&WHOLE),
         refused: get(&REFUSED),

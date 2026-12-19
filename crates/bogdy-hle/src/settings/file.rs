@@ -2,7 +2,7 @@
 //! headers, with `;` or `#` comments. Kept as its lines, so that a value
 //! changed from the menu replaces its one line and every comment stays.
 
-use bogdy_game::settings::{Page, SETTINGS, Setting, When};
+use bogdy_game::settings::{Page, Setting, When};
 
 pub(super) struct File {
     bom: bool,
@@ -34,9 +34,6 @@ pub(super) fn section(page: Page) -> &'static str {
     match page {
         Page::Picture => "picture",
         Page::Untested => "untested",
-        Page::Textures => "textures",
-        Page::RayTracing => "ray_tracing",
-        Page::Controller => "controller",
     }
 }
 
@@ -165,29 +162,20 @@ pub(super) fn default_text() -> String {
 ; reported in the log and ignored.
 ",
     );
-    for page in [Page::Picture, Page::Textures, Page::RayTracing, Page::Controller, Page::Untested] {
+    for page in [Page::Picture, Page::Untested] {
         out.push('\n');
         match page {
             Page::Picture => out.push_str("; Settings whose effect was read in the title's code.\n"),
-            Page::Textures => out.push_str("; Textures: detail, filtering and the launcher's texture room.\n"),
-            Page::RayTracing => out.push_str("; Ray tracing: the preset and the title's ray-tracing options.\n"),
-            Page::Controller => out.push_str("; Controller: the DualSense's triggers, haptics and lightbar.\n"),
             Page::Untested => out.push_str(
                 "; Untested: settings the title reads whose effect on this host is not known. Quality levels:\n\
                  ; low, medium, high, ultra.\n",
             ),
         }
         out.push_str(&format!("[{}]\n", section(page)));
-        for s in SETTINGS.iter().filter(|s| s.page == page && !s.ini_only() && !s.read_only()) {
+        for s in super::definitions().filter(|s| s.page == page && !s.at_launch() && !s.ini_only()) {
             out.push('\n');
             out.push_str(&format!("; {}. {}\n", s.label, s.about));
-            let mut tail = match s.target {
-                // Intel's swap chain is made once, at the start.
-                bogdy_game::settings::Target::FrameGenerator => {
-                    format!("Values: {}. To or from XeSS takes effect at the next start.", values(s))
-                }
-                _ => format!("Values: {}. {}", values(s), when(s.when)),
-            };
+            let mut tail = format!("Values: {}. {}", values(s), when(s.when));
             if let Some(var) = s.env {
                 tail.push_str(&format!(" {var} wins over it."));
             }

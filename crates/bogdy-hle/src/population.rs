@@ -21,9 +21,6 @@ struct PopulationState {
     crowd_scale_bits: AtomicU32,
     crowd_cap_scale_bits: AtomicU32,
     traffic_scale_bits: AtomicU32,
-    /// FPS mode's factors (`BOGDY_FPS_MODE`), on top of the densities.
-    fps_people_bits: AtomicU32,
-    fps_cars_bits: AtomicU32,
     crowd_hooked: AtomicBool,
     traffic_hooked: AtomicBool,
     targets: OnceLock<HookTargets>,
@@ -44,8 +41,6 @@ impl PopulationState {
             crowd_scale_bits: AtomicU32::new(1.0_f32.to_bits()),
             crowd_cap_scale_bits: AtomicU32::new(1.0_f32.to_bits()),
             traffic_scale_bits: AtomicU32::new(1.0_f32.to_bits()),
-            fps_people_bits: AtomicU32::new(1.0_f32.to_bits()),
-            fps_cars_bits: AtomicU32::new(1.0_f32.to_bits()),
             crowd_hooked: AtomicBool::new(false),
             traffic_hooked: AtomicBool::new(false),
             targets: OnceLock::new(),
@@ -103,7 +98,7 @@ impl PopulationState {
 
     fn effective_crowd(&self) -> f32 {
         if self.is_crowd_hooked() {
-            self.crowd() * self.fps_people()
+            self.crowd()
         } else {
             1.0
         }
@@ -111,7 +106,7 @@ impl PopulationState {
 
     fn effective_crowd_cap(&self) -> f32 {
         if self.is_crowd_hooked() {
-            (self.crowd_cap() * self.fps_people()).min(1.0)
+            self.crowd_cap()
         } else {
             1.0
         }
@@ -133,26 +128,10 @@ impl PopulationState {
 
     fn effective_traffic(&self) -> f32 {
         if self.is_traffic_hooked() {
-            self.traffic() * self.fps_cars()
+            self.traffic()
         } else {
             1.0
         }
-    }
-
-    fn set_fps_mode(&self, factors: Option<(f32, f32)>) {
-        let (people, cars) = factors.unwrap_or((1.0, 1.0));
-        let f = |v: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { 1.0 };
-        self.fps_people_bits.store(f(people).to_bits(), Ordering::Release);
-        self.fps_cars_bits.store(f(cars).to_bits(), Ordering::Release);
-        self.sync_targets();
-    }
-
-    fn fps_people(&self) -> f32 {
-        f32::from_bits(self.fps_people_bits.load(Ordering::Acquire))
-    }
-
-    fn fps_cars(&self) -> f32 {
-        f32::from_bits(self.fps_cars_bits.load(Ordering::Acquire))
     }
 
     fn crowd_status(&self) -> String {
@@ -213,12 +192,6 @@ pub fn set_traffic(scale: Option<f32>) {
 /// Current requested vehicle traffic density multiplier.
 pub fn traffic() -> f32 {
     STATE.traffic()
-}
-
-/// FPS mode (`BOGDY_FPS_MODE`): the part of the people and of the cars kept,
-/// multiplied into the crowd and traffic densities (`None`: all of them).
-pub fn set_fps_mode(factors: Option<(f32, f32)>) {
-    STATE.set_fps_mode(factors);
 }
 
 /// Status string for F10 `crowd_density` diagnostics when crowd hooks are unavailable.
@@ -287,20 +260,5 @@ mod tests {
         assert!((bits(&TEST_CROWD_CAP) - 0.4).abs() < 1e-6);
         assert!((bits(&TEST_CROWD) - 0.4).abs() < 1e-6);
         assert!((bits(&TEST_TRAFFIC) - 0.6).abs() < 1e-6);
-    }
-
-    #[test]
-    fn should_multiply_fps_mode_into_the_densities_when_on() {
-        let state = PopulationState::new();
-        state.mark_hooked(true, true);
-        state.set_crowd(Some(1.5));
-        state.set_traffic(Some(0.5));
-        state.set_fps_mode(Some((0.6, 0.4)));
-        assert!((state.effective_crowd() - 0.9).abs() < 1e-6);
-        assert!((state.effective_crowd_cap() - 0.6).abs() < 1e-6);
-        assert!((state.effective_traffic() - 0.2).abs() < 1e-6);
-        state.set_fps_mode(None);
-        assert!((state.effective_crowd() - 1.5).abs() < 1e-6);
-        assert!((state.effective_traffic() - 0.5).abs() < 1e-6);
     }
 }

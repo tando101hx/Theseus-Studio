@@ -402,8 +402,8 @@ fn decode_impl(
 // Lanes.
 
 // The encoder can omit one or two trailing zero bytes from the normalized
-// state. See @wish131400's single-block streams (upstream #1855) and
-// @SergeAx's fast-bcpack decoder (upstream #470).
+// state. See @wish131400's single-block streams (bogdycity/bogdy#1855) and
+// @SergeAx's fast-bcpack decoder (skuza-oss/bogdy#470).
 fn legal_end(x: u32) -> bool {
     x == LOW || x == LOW >> 8 || x == LOW >> 16
 }

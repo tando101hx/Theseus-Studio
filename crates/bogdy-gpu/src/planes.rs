@@ -33,7 +33,6 @@ SamplerState stretch : register(s0);
 cbuffer Params : register(b0) {
     float paper_white_nits;
     uint flags;
-    float exposure_mul;
 };
 struct Corner {
     float4 at : SV_Position;
@@ -50,12 +49,6 @@ float3 linear_to_pq(float3 nits) {
     float3 p = pow(y, 0.1593017578125);
     return pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), 78.84375);
 }
-float3 pq_to_linear(float3 pq) {
-    float3 p = pow(max(pq, 0.0), 1.0 / 78.84375);
-    float3 num = max(p - 0.8359375, 0.0);
-    float3 den = max(18.8515625 - 18.6875 * p, 1e-6);
-    return pow(num / den, 1.0 / 0.1593017578125) * 10000.0;
-}
 float4 texel(Corner c) : SV_Target {
     float4 col = plane.Sample(stretch, c.uv);
     // flags & 2: SDR UI plane over HDR10 PQ back buffer (un-premultiply before sRGB->PQ, then re-premultiply)
@@ -70,53 +63,10 @@ float4 texel(Corner c) : SV_Target {
         );
         col.rgb = linear_to_pq(lin2020 * paper_white_nits) * alpha;
         col.a = alpha;
-        return col;
-    }
-    // The first plane with an exposure offset (`BOGDY_EXPOSURE`).
-    if (exposure_mul != 1.0) {
-        if ((flags & 1u) != 0u) {
-            col.rgb = linear_to_pq(pq_to_linear(col.rgb) * exposure_mul);
-        } else {
-            float3 lin = pow(max(col.rgb, 0.0), 2.2) * exposure_mul;
-            col.rgb = pow(saturate(lin), 1.0 / 2.2);
-        }
     }
     return col;
 }
 "#;
-
-/// The exposure offset in EV (`BOGDY_EXPOSURE` through
-/// `bogdy_core::switches`, the F10 row's value: -2.0 to +2.0, 0 off).
-/// Applied to the first plane, which is then drawn instead of copied.
-pub fn exposure_ev() -> f32 {
-    parse_exposure(bogdy_core::switches::var("BOGDY_EXPOSURE").as_deref())
-}
-
-/// `BOGDY_EXPOSURE`'s text as EV: a number (an optional `ev` suffix),
-/// clamped to -2..=2; anything else 0.
-pub fn parse_exposure(text: Option<&str>) -> f32 {
-    let Some(t) = text else { return 0.0 };
-    let t = t.trim().trim_end_matches(|c: char| c.eq_ignore_ascii_case(&'e') || c.eq_ignore_ascii_case(&'v')).trim();
-    match t.parse::<f32>() {
-        Ok(v) if v.is_finite() => v.clamp(-2.0, 2.0),
-        _ => 0.0,
-    }
-}
-
-/// Whether an exposure offset other than 0 is asked for.
-pub(crate) fn exposure_active() -> bool {
-    exposure_ev().abs() > 1e-4
-}
-
-/// The F10 row's status: the offset and its factor while one is active.
-pub fn exposure_status() -> String {
-    let ev = exposure_ev();
-    if ev.abs() <= 1e-4 {
-        String::new()
-    } else {
-        format!("Exposure {ev:+.2} EV (x{:.2}).", ev.exp2())
-    }
-}
 
 /// Views of planes, in a heap of ours used as a ring: a view lasts until
 /// its list has run, and a present records one for each plane it draws.
@@ -176,7 +126,7 @@ impl Pass {
                     Constants: D3D12_ROOT_CONSTANTS {
                         ShaderRegister: 0,
                         RegisterSpace: 0,
-                        Num32BitValues: 3,
+                        Num32BitValues: 2,
                     },
                 },
                 ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
@@ -307,24 +257,6 @@ pub(crate) fn record(
     viewed: DXGI_FORMAT,
     blend: bool,
 ) -> bool {
-    let target = host.rtv(0, Some(back), None);
-    record_to(host, list, target, size, format, plane, viewed, blend)
-}
-
-/// As [`record`], into the render target view `target` (of a heap of the
-/// caller's: AMD's frame generation swap chain records from its own thread,
-/// which must not share the host's views).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn record_to(
-    host: &crate::host::Host,
-    list: &ID3D12GraphicsCommandList,
-    target: D3D12_CPU_DESCRIPTOR_HANDLE,
-    size: [u32; 2],
-    format: DXGI_FORMAT,
-    plane: &ID3D12Resource,
-    viewed: DXGI_FORMAT,
-    blend: bool,
-) -> bool {
     let Some(pass) = pass(&host.device) else { return false };
     let Some(pipeline) = pass.pipeline(&host.device, format, blend) else { return false };
     let slot = pass.next.fetch_add(1, Ordering::Relaxed) % VIEWS;
@@ -338,6 +270,7 @@ pub(crate) fn record_to(
     };
     let cpu = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: pass.cpu + (slot * pass.step) as usize };
     let gpu = D3D12_GPU_DESCRIPTOR_HANDLE { ptr: pass.gpu + u64::from(slot * pass.step) };
+    let target = host.rtv(0, Some(back), None);
     // SAFETY: an open list; a slot of our heap; live resources and objects
     // (the pass's own live as long as the process).
     unsafe {
@@ -349,8 +282,7 @@ pub(crate) fn record_to(
         list.SetGraphicsRootDescriptorTable(0, gpu);
         let hdr = crate::hdr::hdr_active();
         let flags: u32 = if hdr && blend { 2 } else if hdr { 1 } else { 0 };
-        let exposure_mul = if blend { 1.0f32 } else { exposure_ev().exp2() };
-        let constants = [crate::hdr::paper_white().to_bits(), flags, exposure_mul.to_bits()];
+        let constants = [crate::hdr::paper_white().to_bits(), flags];
         list.SetGraphicsRoot32BitConstants(1, constants.len() as u32, constants.as_ptr().cast(), 0);
         list.OMSetRenderTargets(1, Some(&target), false, None);
         list.RSSetViewports(&[D3D12_VIEWPORT {
@@ -366,18 +298,4 @@ pub(crate) fn record_to(
         list.DrawInstanced(3, 1, 0, 0);
     }
     true
-}
-
-#[cfg(test)]
-mod tests {
-    use super::parse_exposure;
-
-    #[test]
-    fn should_clamp_and_parse_exposure_when_given_text() {
-        assert_eq!(parse_exposure(None), 0.0);
-        assert_eq!(parse_exposure(Some("0.5")), 0.5);
-        assert_eq!(parse_exposure(Some("-1.0 EV")), -1.0);
-        assert_eq!(parse_exposure(Some("+9")), 2.0);
-        assert_eq!(parse_exposure(Some("off")), 0.0);
-    }
 }

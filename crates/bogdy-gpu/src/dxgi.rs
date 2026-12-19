@@ -131,14 +131,12 @@ struct AdapterDescription {
 }
 const _: () = assert!(size_of::<AdapterDescription>() == 0x130);
 
-const AMD: u32 = 0x1002;
-
 extern "system" fn adapter_description(_: This, out: *mut AdapterDescription) -> HRESULT {
     if out.is_null() {
         return E_INVALIDARG;
     }
     let mut name = [0; 128];
-    for (slot, unit) in name.iter_mut().zip("VIctory Bogdy GPU".encode_utf16()) {
+    for (slot, unit) in name.iter_mut().zip("bogdy console GPU".encode_utf16()) {
         *slot = unit;
     }
     // shortcut: memory sizes are the title's split (GPU-optimal, standard),
@@ -146,7 +144,7 @@ extern "system" fn adapter_description(_: This, out: *mut AdapterDescription) ->
     let (gpu_optimal, standard) = crate::console::current().title_memory();
     let description = AdapterDescription {
         name,
-        vendor: AMD,
+        vendor: crate::vendor::AMD,
         device: 0,
         subsystem: 0,
         revision: 0,

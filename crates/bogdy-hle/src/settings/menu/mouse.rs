@@ -1,139 +1,120 @@
-//! The F10 menu's mouse: the cursor over the panel selects, a click acts
-//! when the button is let go where it went down, the right button goes
-//! back and the wheel moves. Polled with the pad; nothing is captured.
+//! Translate window samples using the very view that was drawn. Capture a
+//! drag by item, so a new layout cannot give it to a neighbouring setting.
 
-use windows_sys::Win32::Foundation::{POINT, RECT};
-use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
-use windows_sys::Win32::UI::WindowsAndMessaging as wm;
+use super::*;
+use bogdy_overlay::Point;
+use pointer::Pointer;
 
-use super::view::{Hit, Spot};
-use super::{BACK, CONFIRM, DOWN, LEFT, RIGHT, State, UP, act_on, close, fov, mnk, overlay, step_row, view};
-use crate::settings::RUN_OUTPUT;
-
-#[derive(Default)]
-pub(super) struct Mouse {
-    /// Where the cursor was at the last poll.
-    last: Option<[f32; 2]>,
-    /// The buttons at the last poll; `None` before the first, so one held
-    /// while the menu opens starts no click.
-    held: Option<[bool; 2]>,
-    /// What the left button went down on.
-    pressed: Option<Hit>,
+#[derive(Clone, Copy)]
+pub(super) enum Drag {
+    Slider(Item, Option<overlay::SettingsTransform>),
+    Scrollbar,
 }
 
-/// The cursor on the focused window of this process, normalized to its
-/// client area.
-fn cursor() -> Option<[f32; 2]> {
-    let mut pid = 0;
-    let mut point = POINT::default();
-    let mut rect = RECT::default();
-    // SAFETY: query only the foreground client of this process. All output
-    // pointers refer to stack storage valid for the duration of each call.
-    unsafe {
-        let hwnd = wm::GetForegroundWindow();
-        if hwnd.is_null()
-            || wm::GetWindowThreadProcessId(hwnd, &mut pid) == 0
-            || pid != std::process::id()
-            || wm::GetClientRect(hwnd, &mut rect) == 0
-            || rect.right <= 0
-            || rect.bottom <= 0
-            || wm::GetCursorPos(&mut point) == 0
-            || ScreenToClient(hwnd, &mut point) == 0
-        {
-            return None;
-        }
-    }
-    Some([point.x as f32 / rect.right as f32, point.y as f32 / rect.bottom as f32])
-}
-
-/// This poll's mouse. `true` if the panel is to be drawn again.
-pub(super) fn poll(s: &mut State) -> bool {
-    let output = RUN_OUTPUT.lock().unwrap_or_else(|e| e.into_inner()).size;
-    let wheel = mnk::take_menu_wheel();
-    let Some(point) = cursor().and_then(|p| overlay::scene_point(output, p)) else {
-        s.menu.mouse = Mouse::default();
+pub(super) fn poll(s: &mut State, pointer: Option<Pointer>, now: Instant) -> bool {
+    let Some(p) = pointer else { return lost(s, now) };
+    if !p.pressed && !p.moved && !p.released && p.wheel == 0 && (p.down || s.menu.drag.is_none()) {
         return false;
+    }
+    // A slider that resizes its own track must keep the press transform.
+    // Otherwise an unmoved cursor can change the value again on release.
+    let transform = match s.menu.drag {
+        Some(Drag::Slider(_, Some(transform))) => transform,
+        _ => match overlay::settings_transform() {
+            Some(transform) => transform,
+            None => return lost(s, now),
+        },
     };
-    // SAFETY: read the held bit of each button, never the press latch.
-    let down = [VK_LBUTTON, VK_RBUTTON].map(|k| unsafe { GetAsyncKeyState(i32::from(k)) } < 0);
-    step(s, point, down, wheel)
+    let at = transform.point(p.at);
+    // The wheel and a drag keep their target while the list is redrawn.
+    if s.menu.drag.is_none() && p.wheel == 0 && !overlay::settings_point_is_current(at) {
+        return lost(s, now);
+    }
+    handle_at(s, p, at, now, Some(transform))
 }
 
-/// [`poll`] with the cursor at `point` (the panel's units).
-pub(super) fn step(s: &mut State, point: [f32; 2], down: [bool; 2], wheel: i32) -> bool {
-    let held = s.menu.mouse.held.replace(down).unwrap_or(down);
-    let moved = s.menu.mouse.last.replace(point).is_some_and(|p| p != point);
-    if let Some(changed) = fov::mouse(s, point, down[0], held[0]) {
-        return changed;
+fn lost(s: &mut State, now: Instant) -> bool {
+    let dirty = s.menu.hover.take().is_some();
+    if s.menu.drag.is_some() {
+        return act(s, Action::Release, now) || dirty;
     }
-    let mut changed = false;
-    if wheel != 0 {
-        let act = match (s.menu.edit.is_some(), wheel > 0) {
-            (false, true) => UP,
-            (false, false) => DOWN,
-            (true, true) => RIGHT,
-            (true, false) => LEFT,
+    dirty
+}
+
+#[cfg(test)]
+pub(super) fn handle(s: &mut State, p: Pointer, at: Point, now: Instant) -> bool {
+    handle_at(s, p, at, now, None)
+}
+
+fn handle_at(s: &mut State, p: Pointer, at: Point, now: Instant, transform: Option<overlay::SettingsTransform>) -> bool {
+    let Some(view) = &s.menu.shown else { return false };
+    if let Some(drag) = s.menu.drag {
+        let action = match drag {
+            Drag::Slider(item, _) => {
+                if s.menu.selected() != Some(item) {
+                    return lost(s, now);
+                }
+                Action::Fraction(view.slider_fraction(view.selected, at))
+            }
+            Drag::Scrollbar => Action::Scroll(view.scroll_at(at)),
         };
-        act_on(s, act);
-        changed = true;
+        let mut dirty = act(s, action, now);
+        if p.released || !p.down {
+            dirty |= act(s, Action::Release, now);
+            dirty |= s.menu.hover.take().is_some();
+        }
+        return dirty;
     }
-    let (categories, rows) = s.menu.shown;
-    let at = view::hit(point, categories, rows);
-    if moved
-        && s.menu.edit.is_none()
-        && let Some(Hit::Row(slot, _)) = at
-    {
-        let page = s.menu.page;
-        let row = s.menu.top[page] + slot;
-        if s.menu.cursor[page] != row {
-            s.menu.cursor[page] = row;
-            s.menu.note = None;
-            changed = true;
+    if p.wheel != 0 {
+        return act(s, Action::Scroll(view.scroll + p.wheel as f32 * 100.0), now);
+    }
+    if !p.pressed && (!p.moved || p.down) {
+        return false;
+    }
+    let target = view.target(at);
+    // Hover lights a whole control. Only a press or drag needs its value.
+    let hover = match target {
+        Some(Target::Slider(i, _)) => Some(Target::Slider(i, 0.0)),
+        Some(Target::Scrollbar(_)) => Some(Target::Scrollbar(0.0)),
+        other => other,
+    };
+    let mut dirty = s.menu.hover != hover;
+    s.menu.hover = hover;
+    let Some(target) = target else { return dirty };
+    let row = match target {
+        Target::Row(i) | Target::Previous(i) | Target::Next(i) | Target::Switch(i)
+        | Target::Press(i) | Target::Slider(i, _) => Some(i),
+        _ => None,
+    };
+    if let Some(i) = row && let Some(item) = s.menu.items[i] {
+        dirty |= act(s, Action::Select(item), now);
+        if s.menu.selected() != Some(item) {
+            return dirty; // The last change was not saved. Its message stays up.
         }
     }
-    if down[0] && !held[0] {
-        s.menu.mouse.pressed = at;
+    if !p.pressed {
+        return dirty;
     }
-    if !down[0] && held[0] {
-        let pressed = s.menu.mouse.pressed.take();
-        if let Some(hit) = at.filter(|&h| pressed == Some(h)) {
-            click(s, hit);
-            changed = true;
+    let action = match target {
+        Target::Tab(page) => Action::Tab(page),
+        Target::Close => Action::Close(0),
+        Target::Previous(_) => Action::Step(-1),
+        Target::Next(_) => Action::Step(1),
+        Target::Press(_) | Target::Switch(_) => Action::Press,
+        Target::Reset => Action::Reset,
+        Target::Slider(_, fraction) => {
+            s.menu.drag = s.menu.selected().map(|item| Drag::Slider(item, transform));
+            Action::Fraction(fraction)
         }
-    }
-    if !down[1] && held[1] {
-        act_on(s, BACK);
-        changed = true;
-    }
-    changed
-}
-
-fn click(s: &mut State, hit: Hit) {
-    match hit {
-        Hit::Close => close(s),
-        Hit::Category(i) => {
-            fov::cancel(s);
-            s.menu.edit = None;
-            s.menu.note = None;
-            if let Some(&page) = super::shown_pages(s).get(i) {
-                s.menu.page = page;
-            }
+        Target::Scrollbar(scroll) => {
+            s.menu.drag = Some(Drag::Scrollbar);
+            Action::Scroll(scroll)
         }
-        Hit::Row(slot, spot) => {
-            let page = s.menu.page;
-            let row = s.menu.top[page] + slot;
-            if s.menu.cursor[page] != row {
-                // The value being chosen on another row is left.
-                fov::cancel(s);
-                s.menu.edit = None;
-                s.menu.cursor[page] = row;
-            }
-            match spot {
-                Spot::Body => act_on(s, CONFIRM),
-                Spot::Previous => step_row(s, false),
-                Spot::Next => step_row(s, true),
-            }
-        }
+        Target::Row(_) => return dirty,
+    };
+    dirty |= act(s, action, now);
+    if s.menu.drag.is_some() && (p.released || !p.down) {
+        dirty |= act(s, Action::Release, now);
     }
+    dirty
 }

@@ -26,15 +26,6 @@ pub const PARAMETER: u32 = 6;
 /// Description types (`ffx_api.h`, `ffx_api_dx12.h`, `ffx_upscale.h`,
 /// `ffx_framegeneration.h`).
 pub const QUERY_GET_VERSIONS: u64 = 4;
-pub const OVERRIDE_VERSION: u64 = 5;
-
-/// `ffxOverrideVersion`: forces a FidelityFX provider version ID
-/// (`BOGDY_FSR_VERSION`, or the settings file's `fsr_version`).
-#[repr(C)]
-pub struct OverrideVersion {
-    pub header: Header,
-    pub version_id: u64,
-}
 pub const QUERY_GET_PROVIDER_VERSION: u64 = 6;
 pub const CREATE_BACKEND_DX12: u64 = 0x0000_0002;
 pub const CREATE_UPSCALE: u64 = 0x0001_0000;
@@ -51,11 +42,6 @@ pub const DISPATCH_FRAMEGENERATION_PREPARE_CAMERAINFO: u64 = 0x0002_000A;
 pub const QUERY_FRAMEGENERATION_GPU_MEMORY_USAGE: u64 = 0x0002_0007;
 pub const DISPATCH_FRAMEGENERATION_PREPARE_V2: u64 = 0x0002_000C;
 pub const CREATE_FRAMEGENERATION_VERSION: u64 = 0x0002_000E;
-/// AMD's frame generation swap chain (`ffx_framegeneration.h`, DX12).
-pub const CREATE_FGSWAPCHAIN_WRAP_DX12: u64 = 0x0003_0001;
-pub const DISPATCH_FGSWAPCHAIN_WAIT_FOR_PRESENTS_DX12: u64 = 0x0003_0007;
-pub const CONFIGURE_FGSWAPCHAIN_KEYVALUE_DX12: u64 = 0x0003_0008;
-pub const CREATE_FGSWAPCHAIN_VERSION_DX12: u64 = 0x0003_000B;
 
 /// `FfxApiResourceState`: the state a resource named in a description is
 /// in, and is left in, around the call that records with it.
@@ -317,6 +303,8 @@ fn export(module: usize, name: &std::ffi::CStr) -> Result<usize, String> {
 /// newest first as the runtime lists them: (id, name).
 pub fn versions(create_desc_type: u64) -> Vec<(u64, String)> {
     let (Some(api), Some(host)) = (api(), crate::host::host()) else { return Vec::new() };
+    // Discovery enters the provider twice. Device loss can occur between queries.
+    if device_removed() { return Vec::new() }
     let mut count = 0u64;
     let mut q = GetVersions {
         header: Header::new(QUERY_GET_VERSIONS),
@@ -327,7 +315,7 @@ pub fn versions(create_desc_type: u64) -> Vec<(u64, String)> {
         names: std::ptr::null_mut(),
     };
     // SAFETY: the runtime's query with no context; it writes the count.
-    if unsafe { (api.query)(std::ptr::null_mut(), &mut q.header) } != OK || count == 0 {
+    if unsafe { (api.query)(std::ptr::null_mut(), &mut q.header) } != OK || count == 0 || device_removed() {
         return Vec::new();
     }
     let mut ids = vec![0u64; count as usize];
@@ -351,19 +339,6 @@ pub fn versions(create_desc_type: u64) -> Vec<(u64, String)> {
             (id, text)
         })
         .collect()
-}
-
-/// The providers to try making an effect with, in order: the one asked for
-/// (`None`: the runtime's own pick), then the runtime's pick, then each 3.x
-/// it offers (FSR 3.1 runs on every card: where a newer one is listed and
-/// then refused, the effect still comes up).
-pub(crate) fn attempts(offered: &[(u64, String)], asked: Option<u64>) -> Vec<Option<u64>> {
-    let mut order = vec![asked];
-    if asked.is_some() {
-        order.push(None);
-    }
-    order.extend(offered.iter().filter(|(id, name)| name.starts_with("3.") && asked != Some(*id)).map(|(id, _)| Some(*id)));
-    order
 }
 
 /// The version a made context runs, as the runtime names it.
@@ -427,24 +402,4 @@ fn load() -> Result<String, String> {
     let upscaler = names(CREATE_UPSCALE);
     let framegeneration = names(CREATE_FRAMEGENERATION);
     Ok(format!("FidelityFX loader {path}; upscaler versions {upscaler}; frame generation versions {framegeneration}"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::attempts;
-
-    fn offered() -> Vec<(u64, String)> {
-        vec![(4, "4.1.2".to_owned()), (31, "3.1.6".to_owned()), (23, "2.3.4".to_owned())]
-    }
-
-    #[test]
-    fn should_fall_back_to_fsr_3_when_the_runtimes_pick_is_refused() {
-        assert_eq!(attempts(&offered(), None), [None, Some(31)]);
-    }
-
-    #[test]
-    fn should_try_the_asked_version_first_and_no_version_twice() {
-        assert_eq!(attempts(&offered(), Some(4)), [Some(4), None, Some(31)]);
-        assert_eq!(attempts(&offered(), Some(31)), [Some(31), None]);
-    }
 }

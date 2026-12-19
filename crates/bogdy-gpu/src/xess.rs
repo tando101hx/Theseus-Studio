@@ -110,7 +110,6 @@ const SUCCESS: i32 = 0;
 const HIGH_RES_MV: u32 = 1 << 0;
 const INVERTED_DEPTH: u32 = 1 << 1;
 const EXPOSURE_SCALE_TEXTURE: u32 = 1 << 2;
-const RESPONSIVE_PIXEL_MASK: u32 = 1 << 3;
 const LDR_INPUT_COLOR: u32 = 1 << 6;
 const JITTERED_MV: u32 = 1 << 7;
 const ENABLE_AUTOEXPOSURE: u32 = 1 << 8;
@@ -339,8 +338,7 @@ struct State {
     initialised: Option<u32>,
     velocity_scale: [f32; 2],
     exposure_multiplier: f32,
-    /// A dispatch since the context was initialised: the first resets the
-    /// history.
+    /// Only a successful immediately preceding dispatch preserves history.
     evaluated: bool,
 }
 
@@ -368,6 +366,52 @@ pub(crate) struct Context {
     max_render: [u32; 2],
     output: [u32; 2],
     quality: i32,
+}
+
+impl Context {
+    pub(crate) fn skipped(&self) {
+        if let Some(runtime) = &self.runtime {
+            runtime.state.lock().unwrap_or_else(|e| e.into_inner()).evaluated = false;
+        }
+        SKIPPED.fetch_add(1, Relaxed);
+    }
+}
+
+pub(crate) struct Recorded {
+    pub reset: bool,
+    pub jitter: [f32; 2],
+}
+
+impl State {
+    fn begin(&mut self, requested: bool) -> bool {
+        let prior = std::mem::take(&mut self.evaluated);
+        requested || !prior
+    }
+}
+
+// Complete under the same guard as begin(). Restoration can run after
+// unlocking and must never resurrect success over a newer missed dispatch.
+fn finish_attempt(
+    mut state: std::sync::MutexGuard<'_, State>,
+    result: i32,
+    recorded: Recorded,
+    restore_and_hold: impl FnOnce(),
+) -> Result<Recorded, i32> {
+    state.evaluated = result >= SUCCESS;
+    drop(state);
+    restore_and_hold();
+    if result < SUCCESS { Err(result) } else { Ok(recorded) }
+}
+
+fn set_changed<T: PartialEq>(cached: &mut T, value: T, set: impl FnOnce() -> i32) -> Result<(), i32> {
+    if *cached != value {
+        let code = set();
+        if code < SUCCESS {
+            return Err(code);
+        }
+        *cached = value;
+    }
+    Ok(())
 }
 
 /// The init flags for the title's create flags, with or without the
@@ -430,10 +474,7 @@ pub(crate) fn create(desc: *const u8) -> (Context, u32) {
     // The pipelines for the flags the first dispatch most likely asks (no
     // exposure texture where the title asks for auto exposure), built
     // before the title's first frame needs them.
-    let mut predicted = init_flags(flags, flags & FFX_AUTO_EXPOSURE == 0);
-    if reactive_wanted() {
-        predicted |= RESPONSIVE_PIXEL_MASK;
-    }
+    let predicted = init_flags(flags, flags & FFX_AUTO_EXPOSURE == 0);
     let started = std::time::Instant::now();
     // SAFETY: a context the runtime made, no pipeline library.
     let built = unsafe { (api.build)(handle, std::ptr::null_mut(), true, predicted) };
@@ -469,9 +510,6 @@ pub(crate) struct Dispatch {
     pub depth: This,
     pub vectors: This,
     pub exposure: This,
-    /// The host copy of the title's reactive mask, in its read layout, or
-    /// null ([`reactive_wanted`]).
-    pub reactive: *mut c_void,
     pub output: This,
     pub jitter: [f32; 2],
     pub vectors_scale: [f32; 2],
@@ -479,24 +517,6 @@ pub(crate) struct Dispatch {
     pub upscale: [u32; 2],
     pub pre_exposure: f32,
     pub reset: bool,
-}
-
-/// `BOGDY_XESS_REACTIVE`: XeSS is given the title's reactive mask as its
-/// responsive pixel mask, as FSR and DLSS are (idea: vodka-rdna
-/// 1.4.1-pre.2). Off unless `1` or `on`: it changes the picture and has not
-/// been compared in the title.
-pub(crate) fn reactive_wanted() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        let on = reactive_asked(std::env::var("BOGDY_XESS_REACTIVE").ok().as_deref());
-        tracing::info!(on, "XeSS responsive pixel mask (BOGDY_XESS_REACTIVE)");
-        on
-    })
-}
-
-/// Whether a value of `BOGDY_XESS_REACTIVE` turns the mask on.
-fn reactive_asked(value: Option<&str>) -> bool {
-    value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on"))
 }
 
 /// The jitter as passed: the title's, or flipped (`BOGDY_XESS_JITTER=negate`).
@@ -513,14 +533,16 @@ pub(crate) fn dispatch(
     list: &crate::host::HostList,
     state: &mut crate::draw::State,
     d: &Dispatch,
-) -> Result<(), ()> {
+) -> Result<Recorded, ()> {
     let _zone = bogdy_tracy::zone!("upscaler: XeSS execute");
     let (Some(api), Some(runtime)) = (API.get(), ctx.runtime.as_ref()) else {
-        SKIPPED.fetch_add(1, Relaxed);
+        ctx.skipped();
         return Err(());
     };
-    if d.upscale != ctx.output || d.render[0] > ctx.max_render[0] || d.render[1] > ctx.max_render[1] {
-        SKIPPED.fetch_add(1, Relaxed);
+    if d.upscale != ctx.output || d.render.contains(&0) || d.upscale.contains(&0)
+        || d.render[0] > ctx.max_render[0] || d.render[1] > ctx.max_render[1]
+    {
+        ctx.skipped();
         static SAID: AtomicBool = AtomicBool::new(false);
         if !SAID.swap(true, Relaxed) {
             tracing::warn!(
@@ -542,7 +564,7 @@ pub(crate) fn dispatch(
         crate::dlss::output_resource(list, d.output),
     );
     let (Some(color), Some(depth), Some(vectors), Some(output)) = found else {
-        SKIPPED.fetch_add(1, Relaxed);
+        ctx.skipped();
         static SAID: AtomicBool = AtomicBool::new(false);
         if !SAID.swap(true, Relaxed) {
             tracing::warn!(
@@ -558,11 +580,11 @@ pub(crate) fn dispatch(
     };
     let exposure = crate::dlss::input_resource(list, d.exposure);
     let mut s = runtime.state.lock().unwrap_or_else(|e| e.into_inner());
+    let reset = s.begin(d.reset);
     let flags = match s.initialised {
         Some(flags) => flags,
         None => {
-            let flags = init_flags(ctx.flags, exposure.is_some())
-                | if d.reactive.is_null() { 0 } else { RESPONSIVE_PIXEL_MASK };
+            let flags = init_flags(ctx.flags, exposure.is_some());
             let params = InitParams {
                 output: ctx.output,
                 quality: ctx.quality,
@@ -604,19 +626,16 @@ pub(crate) fn dispatch(
         if d.vectors_scale[0] == 0.0 { 1.0 } else { d.vectors_scale[0] },
         if d.vectors_scale[1] == 0.0 { 1.0 } else { d.vectors_scale[1] },
     ];
-    if s.velocity_scale != scale {
-        // SAFETY: an initialised context.
-        unsafe { (api.velocity_scale)(runtime.handle, scale[0], scale[1]) };
-        s.velocity_scale = scale;
-    }
+    // SAFETY: both setters use the initialised context under its state lock.
+    set_changed(&mut s.velocity_scale, scale, || unsafe {
+        (api.velocity_scale)(runtime.handle, scale[0], scale[1])
+    }).map_err(|code| once_failed("setting velocity scale", code))?;
     let multiplier =
         if d.pre_exposure.is_finite() && d.pre_exposure > 0.0 { 1.0 / d.pre_exposure } else { 1.0 };
-    if s.exposure_multiplier != multiplier {
-        // SAFETY: an initialised context.
-        unsafe { (api.exposure_multiplier)(runtime.handle, multiplier) };
-        s.exposure_multiplier = multiplier;
-    }
-    let jitter = if negate_jitter() { [-d.jitter[0], -d.jitter[1]] } else { d.jitter };
+    set_changed(&mut s.exposure_multiplier, multiplier, || unsafe {
+        (api.exposure_multiplier)(runtime.handle, multiplier)
+    }).map_err(|code| once_failed("setting exposure multiplier", code))?;
+    let jitter = crate::dlss::signed_jitter(d.jitter, negate_jitter());
     let exposure_texture = if flags & EXPOSURE_SCALE_TEXTURE != 0 {
         match exposure {
             Some(e) => e.as_raw(),
@@ -635,29 +654,16 @@ pub(crate) fn dispatch(
     } else {
         std::ptr::null_mut()
     };
-    let responsive_mask = if flags & RESPONSIVE_PIXEL_MASK == 0 {
-        std::ptr::null_mut()
-    } else if d.reactive.is_null() {
-        // As for the exposure texture: the context asks it of every dispatch.
-        SKIPPED.fetch_add(1, Relaxed);
-        static SAID: AtomicBool = AtomicBool::new(false);
-        if !SAID.swap(true, Relaxed) {
-            tracing::warn!("XeSS: a dispatch without the reactive mask the context was initialised for recorded nothing (said once; counted)");
-        }
-        return Err(());
-    } else {
-        d.reactive
-    };
     let params = ExecuteParams {
         color: color.as_raw(),
         velocity: vectors.as_raw(),
         depth: depth.as_raw(),
         exposure_scale: exposure_texture,
-        responsive_mask,
+        responsive_mask: std::ptr::null_mut(),
         output: output.as_raw(),
         jitter,
         exposure: 1.0,
-        reset_history: u32::from(d.reset || !s.evaluated),
+        reset_history: u32::from(reset),
         input: d.render,
         color_base: [0, 0],
         velocity_base: [0, 0],
@@ -672,18 +678,13 @@ pub(crate) fn dispatch(
     // SAFETY: an initialised context, an open host list and live host
     // resources in the states the runtime asks.
     let result = unsafe { (api.execute)(runtime.handle, list.list.as_raw(), &params) };
-    drop(s);
-    // The runtime set its own heaps, root signature and pipeline.
-    state.after_foreign(list);
-    // The list's run needs the context: destroyed only after it.
-    list.hold(Box::new(runtime.clone()));
-    if result < SUCCESS {
-        once_failed("executing", result);
-        return Err(());
-    }
-    runtime.state.lock().unwrap_or_else(|e| e.into_inner()).evaluated = true;
+    let recorded = finish_attempt(s, result, Recorded { reset, jitter }, || {
+        // The runtime may have recorded commands even on failure.
+        state.after_foreign(list);
+        list.hold(Box::new(runtime.clone()));
+    }).map_err(|code| once_failed("executing", code))?;
     EVALUATED.fetch_add(1, Relaxed);
-    Ok(())
+    Ok(recorded)
 }
 
 /// The XeSS part of the upscaler's report line (diagnostics builds).
@@ -707,6 +708,58 @@ mod tests {
     use super::*;
 
     #[test]
+    fn failures_cut_only_the_affected_history_until_success() {
+        let mut a = State::default();
+        let mut b = State::default();
+        assert!(a.begin(false));
+        a.evaluated = true;
+        assert!(!a.begin(false));
+        a.evaluated = true;
+        assert!(a.begin(true));
+        assert!(a.begin(false));
+        assert!(a.begin(false));
+        a.evaluated = true;
+        assert!(b.begin(false));
+        assert!(!a.begin(false));
+        assert!(a.begin(false));
+    }
+
+    #[test]
+    fn every_execute_restores_and_holds_and_only_success_publishes_guides() {
+        let state = Mutex::new(State::default());
+        let jitter = [-0.25, 0.125];
+        let mut holds = 0;
+        for (index, (result, requested, expected)) in [
+            (0, false, true), (1, false, false), (-1, true, true), (-2, false, true),
+            (0, false, true), (0, false, false), (0, false, true),
+        ].into_iter().enumerate() {
+            let mut guard = state.lock().unwrap();
+            let reset = guard.begin(requested);
+            assert_eq!(reset, expected);
+            let recorded = finish_attempt(guard, result, Recorded { reset, jitter }, || {
+                holds += 1;
+                // A later recorder can miss before this recorder returns.
+                if index == 5 { state.try_lock().unwrap().evaluated = false; }
+            });
+            assert_eq!(holds, index + 1);
+            assert_eq!(recorded.is_ok(), result >= SUCCESS);
+            if let Ok(guides) = recorded {
+                assert_eq!((guides.reset, guides.jitter), (expected, jitter));
+            }
+        }
+    }
+
+    #[test]
+    fn rejected_setters_are_retried() {
+        let mut cached = 1.0;
+        assert_eq!(set_changed(&mut cached, 2.0, || -1), Err(-1));
+        assert_eq!(cached, 1.0);
+        assert_eq!(set_changed(&mut cached, 2.0, || 1), Ok(()));
+        assert_eq!(cached, 2.0);
+        assert_eq!(set_changed(&mut cached, 2.0, || panic!()), Ok(()));
+    }
+
+    #[test]
     fn presets_hold_the_title_ratios() {
         assert_eq!(preset(1.0).0, 106);
         assert_eq!(preset(1.5).0, 104); // quality, 2/3
@@ -721,16 +774,5 @@ mod tests {
         assert_eq!(init_flags(0x29, false), INVERTED_DEPTH | ENABLE_AUTOEXPOSURE);
         assert_eq!(init_flags(0x29, true), INVERTED_DEPTH | ENABLE_AUTOEXPOSURE);
         assert_eq!(init_flags(FFX_DEPTH_INVERTED, true), LDR_INPUT_COLOR | INVERTED_DEPTH | EXPOSURE_SCALE_TEXTURE);
-    }
-}
-
-#[cfg(test)]
-mod reactive_switch_tests {
-    #[test]
-    fn the_reactive_mask_is_off_unless_asked() {
-        for off in [None, Some(""), Some("0"), Some("off")] {
-            assert!(!super::reactive_asked(off), "{off:?}");
-        }
-        assert!(super::reactive_asked(Some("1 ")) && super::reactive_asked(Some("ON")));
     }
 }

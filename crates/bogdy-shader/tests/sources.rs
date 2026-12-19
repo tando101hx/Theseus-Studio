@@ -30,8 +30,6 @@ fn test_only(src: &Path, name: &str) -> bool {
         vec![src.join(dir).join("mod.rs"), src.join(dir.with_extension("rs"))]
     };
     let decl = format!("#[cfg(test)]\nmod {stem};");
-    // Test-only fixtures that need the Windows DXIL validator.
-    let decl_windows = format!("#[cfg(all(test, windows))]\nmod {stem};");
     parents
         .iter()
         .filter_map(|p| std::fs::read_to_string(p).ok())
@@ -42,8 +40,6 @@ fn test_only(src: &Path, name: &str) -> bool {
                 .collect::<Vec<_>>()
                 .join("\n")
                 .contains(&decl)
-                || t.replace("\r\n", "\n").lines().map(str::trim).collect::<Vec<_>>().join("\n")
-                    .contains(&decl_windows)
         })
 }
 

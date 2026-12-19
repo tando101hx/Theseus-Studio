@@ -4,10 +4,10 @@
 //! (`super::make`, `Pending::make`) without translating its shaders or
 //! describing its host pipeline (`HostPipeline::new`) to learn that name.
 //!
-//! Ported from upstream (upstream `pipeline/manifest.rs`,
+//! Ported from LarpCity (`gamingwithhomie69/bogdycity` `pipeline/manifest.rs`,
 //! GPL-3.0-or-later) and adapted to BOGDY's shader-cache identity and runtime
-//! switches. Per-identity storage adapted from a contributor
-//! (upstream #1314).
+//! switches. Per-identity storage adapted from wh0am-i
+//! (skuza-oss/bogdy#1314).
 //!
 //! A blob's name is a hash of the host description, which follows from the
 //! title pipeline's key only for one build of everything between them: the
@@ -60,9 +60,18 @@ const RECORD: usize = 32;
 /// runtime knobs, logging, UI/presentation toggles, stall and crash
 /// diagnostics, and this switch itself.
 const RUNTIME_ONLY: &[&str] = &[
+    // The view-age switch (`texevents`): whether a streamed texture's view
+    // is made ahead and its slot held, or the young ones only counted. It
+    // is read at record time and reaches no pipeline's description, so an
+    // A/B of it keeps the manifest.
+    "BOGDY_VIEW_AGE",
+    // These waits affect command recording only, never the pipeline description.
+    "BOGDY_RTAS_COPY_BARRIER",
     // Profile storage is independent of pipeline descriptions. The actual
     // post-processing settings are hashed separately in identity_now.
     "BOGDY_DATA_DIR",
+    "BOGDY_LOADED_DETILE",
+    "BOGDY_SDL",
     "BOGDY_UPLOAD_ARENA_SHARED",
     "BOGDY_UPLOAD_ARENA_AHEAD",
     "BOGDY_HEAP_GROW_ONE",
@@ -70,14 +79,46 @@ const RUNTIME_ONLY: &[&str] = &[
     "BOGDY_HOST_RAM_FLOOR_MB",
     "BOGDY_ASYNC_RESIDENT",
     "BOGDY_MIPS_READ_POOL",
+    "BOGDY_ADAPTIVE_MIP_LIMITS",
     "BOGDY_TEXTURE_ALLOC_INFO_CACHE",
     "BOGDY_TEXTURE_AT_CACHE",
     "BOGDY_TEXHEAP_FAST_SEARCH",
     "BOGDY_CARD_HEAP_MB",
+    "BOGDY_GEOMETRY_CHUNK_MB",
+    "BOGDY_GEOMETRY_FULLEST_FIRST",
+    "BOGDY_FED_DIRECT",
+    "BOGDY_RT_TRANSIENT_POOL",
+    "BOGDY_RT_COMPACT_SEGREGATE",
+    "BOGDY_RT_SCOPED_BARRIERS",
+    "BOGDY_RT_PREBUILD_MEMO",
+    "BOGDY_INDIRECT_ADAPTIVE_SPLIT",
+    "BOGDY_TEXTURE_ASYNC_UPLOAD",
+    "BOGDY_CARD_PRELUDE",
+    "BOGDY_SAFECOPY_SSE2_CUTOFF",
+    "BOGDY_DSTORAGE_STARVATION_GUARD",
+    "BOGDY_OPUS_AVX2_SILK",
+    "BOGDY_HOT_FLAGS_CACHE",
+    "BOGDY_THIN_BOOST_CAP_STREAMING",
+    "BOGDY_THIN_STEAL_SMALLEST",
+    "BOGDY_THIN_PREFIX_FLUSH",
+    "BOGDY_STAGE_QUICK_META",
+    "BOGDY_COPY_SIMPLE_FAST_WRITE",
+    "BOGDY_COMPACT_TRANSIENT_CACHE",
+    "BOGDY_SWAP_BUFFERS",
+    "BOGDY_BUFFER_SEQ_ISOLATE",
+    "BOGDY_POOL_PACK",
+    "BOGDY_UHD_PACK",
+    "BOGDY_PLACED_UNMAP_EVICT",
+    "BOGDY_EVIDENCE_TELEMETRY",
+    "BOGDY_EVIDENCE_INVENTORY",
+    "BOGDY_EVIDENCE_TEST_SOURCE_FALLBACK",
     "BOGDY_TEX_BLOCK_MB",
     "BOGDY_RECORD_PRIORITY",
     "BOGDY_TITLE_PRIORITY_MAX",
+    "BOGDY_CORES",
+    "BOGDY_AUDIO_CORES",
     "BOGDY_AUDIO_LOGICAL_CAP",
+    "BOGDY_AUDIO_MMCSS",
     "BOGDY_AUDIO_TIMING",
     "BOGDY_MIXER_CADENCE",
     "BOGDY_THIN_PRIORITY",
@@ -85,77 +126,51 @@ const RUNTIME_ONLY: &[&str] = &[
     "BOGDY_THIN_THREADS",
     "BOGDY_THIN_EARLY_PRIORITY",
     "BOGDY_THIN_LARGEST_FIRST",
+    "BOGDY_THIN_STREAM_YIELD",
+    "BOGDY_SL_REFLEX_LIMIT",
+    "BOGDY_SL_REFLEX_MARKERS_OPT",
+    "BOGDY_SL_REFLEX_SLEEP",
+    "BOGDY_D3D12_BG_MODE",
+    "BOGDY_REFLEX_WITH_XEFG",
+    "BOGDY_REFLEX_CPU_SLEEP",
     "BOGDY_THIN_TRACE_MS",
     "BOGDY_PSO_BIND_TRACE_US",
     "BOGDY_PSO_PREBIND",
     "BOGDY_BG_ECORES",
     "BOGDY_PIPELINE_BANNER",
-    "BOGDY_REFUSAL_PARK",
-    "BOGDY_D3D12_BACKGROUND",
-    "BOGDY_EXPOSURE_WAIT",
-    "BOGDY_ALLOCATOR_PER_LIST",
-    // Execution only: read while the engine runs, none reaches a pipeline's
-    // description or a shader's translation (threads, locks, presentation and
-    // frame-generation pacing, memory budgets and placement, audio, input,
-    // logging). As larp #6640 and #6448.
-    "BOGDY_AMD_WORKER_CAP", "BOGDY_VIEW_STRIPES", "BOGDY_FSR_FG_PROXY", "BOGDY_FSR_HUDLESS",
-    "BOGDY_FSR_FG_PACING_TUNING", "BOGDY_ANTILAG_WITH_FG", "BOGDY_FG_EVEN_START",
-    "BOGDY_FG_PACE_MADE", "BOGDY_FG_TAKE_DUE", "BOGDY_FG_SHOWN_METER", "BOGDY_CARD_WAIT",
-    "BOGDY_CARD_WAIT_BOUND_S", "BOGDY_DSTORAGE_WORKERS", "BOGDY_DSTORAGE_PRIORITY",
-    "BOGDY_VRAM_GUARD", "BOGDY_VRAM_TARGET_PCT", "BOGDY_AMD_VRAM_PCT", "BOGDY_WRITERS",
-    "BOGDY_CORES", "BOGDY_CORE_THREADS", "BOGDY_PRIORITY_BOOST", "BOGDY_COPY_ON_GRAPHICS",
-    "BOGDY_WHOLE_GEOMETRY", "BOGDY_GPU_UPLOAD", "BOGDY_COLD_SKIP", "BOGDY_MEM_LOG",
-    "BOGDY_AUDIO_ASYNC", "BOGDY_AUDIO_BUFFER_MS", "BOGDY_AUDIO_PRIORITY", "BOGDY_HAPTICS_GAIN_DB",
-    "BOGDY_HAPTICS_LOG", "BOGDY_DUALSENSE", "BOGDY_HIDE_PAD_CURSOR", "BOGDY_PAD_EFFECTS_LOG",
-    "BOGDY_PAD_SECONDS",
     // Scheduling and input switches do not change a PSO (hodenbaer #1201).
     "BOGDY_PIPELINE_WORKERS",
     "BOGDY_PIPELINE_RECOVERY",
+    // How a submission is split for the queue (`host::sendprep`).
+    "BOGDY_SEND_AS_PREPARED",
+    "BOGDY_SEND_AS_PREPARED_PARTS",
+    "BOGDY_SEND_AS_PREPARED_MIN_WEIGHT",
+    "BOGDY_SEND_AS_PREPARED_MAX_INFLIGHT",
+    "BOGDY_DEFER_CLOSE",
+    "BOGDY_BATCH_DETILE",
+    "BOGDY_SYNC_LOG",
     "BOGDY_NV_COMPILER_PRIO",
     "BOGDY_LAZY_PIPELINES",
     "BOGDY_LAZY_DRAWN_REPLAY",
+    "BOGDY_CUT_PSO_PRELOAD",
+    "BOGDY_WARM_SIBLINGS",
     "BOGDY_IN_WORLD_PIPELINE_WORKERS",
     "BOGDY_HITCH_MS",
     "BOGDY_RR_PREWARM_SR",
     "BOGDY_RR_FRESH_FRAMES",
+    "BOGDY_PREPARE_FORCE_PIPELINES",
     "BOGDY_PRELOAD",
     "BOGDY_KEEP_GRAPHICS_PIPELINES",
     "BOGDY_DRIVER_CACHE_TRIM", "BOGDY_KEEP_MIN_FREE_MB",
     "BOGDY_TILES_AFTER_COPIES", "BOGDY_COMPILER_GUARD",
     // Resource placement and which thread records the same command lists.
-    "BOGDY_SHADOW_SLABS", "BOGDY_COPY_SLAB", "BOGDY_DEFER_LISTS",
+    "BOGDY_PLACE_MOVE", "BOGDY_COPY_ADMIT_RESERVE_MB", "BOGDY_COPY_SLAB_BUDGET", "BOGDY_COPY_SLAB_BINS", "BOGDY_COPY_SLAB_REUSE",
+    "BOGDY_BIND_SPARE_TRIM", "BOGDY_IDLE_INDIRECT_CAP_MB",
+    "BOGDY_ASYNC_CLOSE", "BOGDY_CBV_SCRATCH_REUSE", "BOGDY_SECONDARY_MIP_BIAS",
+    "BOGDY_SHADOW_SLABS", "BOGDY_COPY_SLAB", "BOGDY_DEFER_LISTS", "BOGDY_ALLOCATOR_RESETS",
     "BOGDY_KEEP_DRAWN_PIPELINES",
     "BOGDY_KEEP_WORLD_LOAD",
     "BOGDY_KEPT_MIPS_MB",
-    "BOGDY_KEEP_QUAD",
-    "BOGDY_TEX_KEEP_RECENT",
-    "BOGDY_TEX_KEEP_FLOOR_MB",
-    "BOGDY_PRESSURE_AT_TARGET",
-    "BOGDY_NO_SPEED_DROP",
-    // V2.4 A/B switches: scheduling and storage, never what a pipeline is.
-    "BOGDY_DSTORAGE_BURST",
-    "BOGDY_DSTORAGE_STORE_BATCH",
-    "BOGDY_THIN_QUANTUM",
-    "BOGDY_THIN_BACKS",
-    // V2.4 CPU test switches: thread priorities, a worker's pause and a log line.
-    "BOGDY_THIN_BOOST",
-    "BOGDY_THIN_REWRITE_BOOST",
-    "BOGDY_THIN_SLOW_MS",
-    "BOGDY_DSTORAGE_YIELD_MS",
-    // V2.4 list work: empty draws and dispatches are not translated (AMD; no pipeline or shader changes).
-    "BOGDY_SKIP_EMPTY_DRAWS",
-    "BOGDY_HEAP_RELEASE_THREAD",
-    "BOGDY_DETILE_POOL",
-    // Diagnostic sampling profiler: reads threads, changes nothing a pipeline is.
-    "BOGDY_PROFILE",
-    "BOGDY_PROFILE_US",
-    "BOGDY_PROFILE_THREADS",
-    // Frame pacing and memory reporting (upstream vodka 0.7.3).
-    "BOGDY_FRAME_RATE",
-    "BOGDY_MEM_LOG",
-    "BOGDY_DSTORAGE_PREFETCH_MB",
-    "BOGDY_DSTORAGE_PREFETCH_RECORD",
-    "BOGDY_DSTORAGE_PREFETCH_MIN_FREE_MB",
     "BOGDY_QUAD_PREWARM",
     "BOGDY_QUAD_VARIANT_WAIT",
     "BOGDY_PIPELINE_WAIT_MS",
@@ -163,6 +178,7 @@ const RUNTIME_ONLY: &[&str] = &[
     "BOGDY_PIPELINE_BLOBS_MEMORY_MB",
     "BOGDY_WORKER_STACK_MB",
     "BOGDY_LOG",
+    "BOGDY_LOG_FILE",
     "BOGDY_CARD_TIMES",
     // Private recording paths, sample position and pacing have no effect
     // on translated title shaders or the pipeline descriptions they use.
@@ -187,16 +203,31 @@ const RUNTIME_ONLY: &[&str] = &[
     "BOGDY_SUBMIT_AHEAD",
     "BOGDY_HIDE_PIPELINE_BANNER",
     "BOGDY_GAME_LANGUAGE",
+    "BOGDY_WEATHER",
     "BOGDY_WEATHER_FIX",
+    "BOGDY_RAIN_FIX",
     "BOGDY_VSYNC",
     "BOGDY_NO_TEARING",
     "BOGDY_PERF_OVERLAY",
     "BOGDY_PANEL_SCALE",
+    "BOGDY_HDR_PAPER_WHITE",
+    "BOGDY_HDR_MAX_NITS",
+    "BOGDY_HDR_REFRESH",
     "BOGDY_OVERLAY_THEME",
+    "BOGDY_SHARPENING",
+    "BOGDY_SHARPENER",
+    "BOGDY_SHARPEN_RCAS_TILE",
     "BOGDY_DLSS_PRESET",
     "BOGDY_XESS_FG",
-    // Which title patches are applied for the picture's shape; no description follows from it.
-    "BOGDY_ULTRAWIDE",
+    // Frame pacing and memory reporting do not change pipeline descriptions.
+    "BOGDY_FRAME_RATE",
+    "BOGDY_FRAME_CATCH_UP",
+    "BOGDY_FLIP_REBASE",
+    "BOGDY_PRESENT_MAX_INFLIGHT",
+    "BOGDY_MEM_LOG",
+    "BOGDY_INSTANCE_LIST_GUARD",
+    "BOGDY_RECORD_POOL",
+    "BOGDY_NR_DIRECT_LEGACY",
     // Input and prompts. Keep these exact so an unrelated new switch
     // still participates in the identity by default.
     "BOGDY_MOUSE_RAW_THREAD",
@@ -206,10 +237,6 @@ const RUNTIME_ONLY: &[&str] = &[
     "BOGDY_MNK_BINDINGS",
     "BOGDY_DS_TRIGGERS",
     "BOGDY_DS_TRIGGER_STRENGTH",
-    "BOGDY_DS_TRIGGER_STRENGTH_L",
-    "BOGDY_DS_TRIGGER_STRENGTH_R",
-    "BOGDY_DS_LEFT_AIM",
-    "BOGDY_MNK_RADIO_KEYS",
     "BOGDY_DS_TRIGGER_RUMBLE",
     "BOGDY_DS_HAPTICS",
     "BOGDY_DS_LIGHTBAR",
@@ -218,14 +245,33 @@ const RUNTIME_ONLY: &[&str] = &[
     // Store entitlements, the DirectStorage cap and queue/thread layout.
     "BOGDY_OWNED",
     "BOGDY_DSTORAGE_CACHE_GB",
+    "BOGDY_DSTORAGE_PRIORITY",
     "BOGDY_INFLATE_CACHE_MB",
     "BOGDY_INFLATE_STATS",
     "BOGDY_ARENA_KEEP",
     "BOGDY_SUBRENDER_WORKERS",
     "BOGDY_ASYNC_COMPUTE",
+    "BOGDY_ASYNC_PRELUDE_SPLIT",
+    "BOGDY_CARD_CLOCK",
     "BOGDY_HEAP_DIRECT",
+    "BOGDY_HEAP_SCATTER",
+    "BOGDY_HEAP_GAP",
+    "BOGDY_DSTORAGE_STORE_ZLIB",
+    "BOGDY_DSTORAGE_ZLIB_CAP_MB",
+    "BOGDY_INFLATE",
+    "BOGDY_DSTORAGE_CACHE_CHECK",
+    "BOGDY_STAGED_MEMO",
+    "BOGDY_TRANSIENT_TABLE_CACHE",
+    "BOGDY_BUNDLE_RECORD_CACHE",
+    "BOGDY_DSP_SIMD",
     "BOGDY_OBJECT_DIRECT",
     "BOGDY_BARRIER_MERGE",
+    "BOGDY_TRANSITION_RUNS",
+    "BOGDY_COALESCE_LIST_BARRIERS",
+    "BOGDY_COALESCE_MIXED_BARRIERS",
+    "BOGDY_STRIPED_SWEEP",
+    "BOGDY_VIEW_STRIPES",
+    "BOGDY_UPLOAD_TAILS",
     "BOGDY_SHED_DXIL",
     "BOGDY_COMPACT_TEXTURES",
     "BOGDY_COMPACT_TIMING",
@@ -238,31 +284,35 @@ const RUNTIME_ONLY: &[&str] = &[
     "BOGDY_ALIAS_OWN",
     "BOGDY_ALIAS_WHOLE",
     "BOGDY_ALIAS_SHARE_MIN",
+    // SDK discovery paths do not change the title's pipeline descriptions.
+    "BOGDY_DLSS_PATH",
+    "BOGDY_FSR_PATH",
+    "BOGDY_XESS_PATH",
     "BOGDY_LATEWARP_PATH",
-    "BOGDY_JOIN_WAKE",
-    "BOGDY_WAIT_SPIN_US",
-    "BOGDY_PIPELINE_STUCK_S",
-    "BOGDY_DSTORAGE_ADAPTIVE",
-    "BOGDY_DSTORAGE_STAGING_MB",
-    "BOGDY_STAGING_IDLE_MS",
-    "BOGDY_PREPARE_DRAWN",
-    "BOGDY_PREPARE_WARMUP",
-    // Crash diagnostics: a run with them on keeps the warm manifest.
-    "BOGDY_D3D12_DRED",
-    "BOGDY_D3D12_DEBUG",
-    "BOGDY_D3D12_GBV",
-    "BOGDY_XESS_REACTIVE",
-    // Runtime only: first-world RT tracing hold; no shader or blob changes.
-    "BOGDY_RT_HOLD_FRAMES",
-    // Runtime only: record pool size (vodka-rdna 1.4.2 #349) and _held.rs setting holds (#348);
-    // neither changes shader input.
-    "BOGDY_RECORD_POOL",
-    "BOGDY_ULTRA_HOLDS",
-    "BOGDY_RT_SUN_ABOVE_LOW",
-    "BOGDY_RT_GI_ULTRA",
-    "BOGDY_TREES_ABOVE_RETAIL",
-    "BOGDY_THIN_LIGHT_ABOVE_RETAIL",
-    "BOGDY_RT_LOCAL_SHADOWS_ABOVE_RETAIL",
+    // CPU scheduling, audio, streaming and promoted-stage cache knobs.
+    "BOGDY_DISABLE_ECOQOS",
+    "BOGDY_PROMOTED_STAGE_CACHE",
+    "BOGDY_HEAP_PASS_DEFER_WAIT",
+    "BOGDY_ENTRY_BUSY_DIRECT",
+    "BOGDY_TEXEVENT_THREADS",
+    "BOGDY_XMA_SIMD",
+    "BOGDY_SUBRENDER_LPT",
+    "BOGDY_SUBRENDER_FAST_POP",
+    "BOGDY_SUBRENDER_A2_FIRST",
+    "BOGDY_SUBRENDER_BOOST_PRIORITY",
+    "BOGDY_LPT_HOIST_DEP",
+    "BOGDY_LPT_DYNAMIC_POP",
+    "BOGDY_LIGHTING_SPLIT",
+    "BOGDY_LIGHTING_SPLIT_3WAY",
+    "BOGDY_LIGHTING_SPLIT_4WAY",
+    "BOGDY_LIGHTING_3WAY_SYNC",
+    "BOGDY_LIGHTING_BOOST",
+    "BOGDY_LIGHTING_PROF",
+    "BOGDY_P11_SPLIT",
+    "BOGDY_RT_PHASE_BOOST",
+    "BOGDY_RT_COMPACT_PREBUILT",
+    "BOGDY_RT_COMPACT_MOST",
+    "BOGDY_RT_SLAB_HEAPS",
 ];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 3] = ["BOGDY_PRELOAD_", "BOGDY_LOG_", "BOGDY_FRAME_WARP"];
@@ -333,6 +383,7 @@ pub(crate) static MISMATCHED: AtomicU64 = AtomicU64::new(0);
 type Entries = HashMap<[u8; 16], [u8; 16]>;
 
 struct Loaded {
+    generation: u64,
     mode: Mode,
     path: PathBuf,
     identity: [u8; IDENTITY],
@@ -371,11 +422,21 @@ pub(crate) fn load() {
         return;
     };
     let began = std::time::Instant::now();
+    if crate::host::host().is_none() || !crate::shader_cache::check_warm_index() {
+        return;
+    }
+    let generation = bogdy_shader::emit::settings_generation();
     let Some(identity) = identity_now(dir) else { return };
     let (loaded, found) = load_from(dir, identity, mode);
+    if generation != loaded.generation || !crate::shader_cache::check_warm_index() {
+        return;
+    }
     let count = state(&loaded).entries.len();
     if MANIFEST.set(loaded).is_err() {
         return;
+    }
+    if super::evidence::session().is_some() && found == "current" {
+        let _ = ORIGINAL_ENTRIES.set(count);
     }
     let ms = began.elapsed().as_millis() as u64;
     if count > 0 {
@@ -386,6 +447,9 @@ pub(crate) fn load() {
             ms,
             "pipeline warm manifest: loaded, pipelines with a blob on disk are passed over undescribed"
         );
+        if mode == Mode::On {
+            super::make::warm_manifest_loaded();
+        }
     } else {
         tracing::info!(file = found, ?mode, ms, "pipeline warm manifest: no entries");
     }
@@ -423,17 +487,39 @@ fn load_from(dir: &Path, identity: [u8; IDENTITY], mode: Mode) -> (Loaded, &'sta
         Err(reason) => (Entries::new(), reason),
     };
     let state = Mutex::new(State { entries, dirty: false });
-    (Loaded { mode, path, identity, state, trimmed: Once::new() }, found)
+    let loaded = Loaded {
+        generation: bogdy_shader::emit::settings_generation(),
+        mode,
+        path,
+        identity,
+        state,
+        trimmed: Once::new(),
+    };
+    (loaded, found)
+}
+
+fn active() -> Option<&'static Loaded> {
+    MANIFEST.get().filter(|loaded| {
+        loaded.generation == bogdy_shader::emit::settings_generation() && crate::shader_cache::warm_index_allowed()
+    })
+}
+
+// Never count entries built or published during this run as warm reuse.
+static ORIGINAL_ENTRIES: OnceLock<usize> = OnceLock::new();
+
+pub(super) fn original_entries() -> Option<usize> {
+    active()?;
+    ORIGINAL_ENTRIES.get().copied()
 }
 
 /// The mode of a loaded manifest; [`Mode::Off`] without one.
 pub(crate) fn mode() -> Mode {
-    MANIFEST.get().map_or(Mode::Off, |loaded| loaded.mode)
+    active().map_or(Mode::Off, |loaded| loaded.mode)
 }
 
 /// The blob's name the manifest has for the title pipeline with `key`.
 pub(crate) fn expected(key: &str) -> Option<String> {
-    let loaded = MANIFEST.get()?;
+    let loaded = active()?;
     let key = hex16(key)?;
     let name = *state(loaded).entries.get(&key)?;
     Some(to_hex(&name))
@@ -446,7 +532,7 @@ pub(crate) fn expected(key: &str) -> Option<String> {
 /// kept either, and drops the key's entry: a later run never reads that blob,
 /// and would pass the pipeline over for an older one of another name.
 pub(crate) fn note(key: &str, name: Option<String>, run_own: bool) {
-    let Some(loaded) = MANIFEST.get() else { return };
+    let Some(loaded) = active() else { return };
     let mut state = state(loaded);
     if described_into(&mut state.entries, key, name.as_deref(), run_own) {
         state.dirty = true;
@@ -469,7 +555,7 @@ fn note_into(entries: &mut Entries, key: &str, name: &str) -> bool {
 
 /// Drops the entry of the title pipeline with `key`.
 pub(crate) fn forget(key: &str) {
-    let (Some(loaded), Some(key)) = (MANIFEST.get(), hex16(key)) else { return };
+    let (Some(loaded), Some(key)) = (active(), hex16(key)) else { return };
     let mut state = state(loaded);
     if state.entries.remove(&key).is_some() {
         state.dirty = true;
@@ -497,28 +583,28 @@ pub(crate) fn verified(key: &str, expected: &str, actual: Option<&str>) -> bool 
 /// An executable change can rebuild the manifest entirely from existing
 /// blobs. Neither new blob writes nor new title creations are required.
 pub(super) fn waiting() -> bool {
-    MANIFEST.get().is_some_and(|loaded| state(loaded).dirty)
+    active().is_some_and(|loaded| state(loaded).dirty)
 }
 
 /// Writes the manifest if it changed (`blobs::save_created`): the number of
 /// entries written, `None` without a manifest or a change. A failed write
 /// is tried again at the next save.
 pub(crate) fn flush() -> Option<io::Result<usize>> {
-    flush_loaded(MANIFEST.get()?)
+    flush_loaded(active()?)
 }
 
 fn flush_loaded(loaded: &Loaded) -> Option<io::Result<usize>> {
     let _one = FLUSHING.lock().unwrap_or_else(|e| e.into_inner());
-    let entries: Vec<([u8; 16], [u8; 16])> = {
+    let (count, mut bytes) = {
         let mut state = state(loaded);
         if !state.dirty {
             return None;
         }
         state.dirty = false;
-        state.entries.iter().map(|(k, v)| (*k, *v)).collect()
+        let entries = state.entries.iter().map(|(k, v)| (*k, *v));
+        (entries.len(), snapshot(&loaded.identity, entries))
     };
-    let count = entries.len();
-    let bytes = encode(&loaded.identity, entries);
+    finish_snapshot(&mut bytes);
     match write_whole(&loaded.path, &bytes) {
         Ok(()) => {
             loaded.trimmed.call_once(|| trim_manifests(&loaded.path));
@@ -563,19 +649,32 @@ fn decode(bytes: &[u8], identity: &[u8; IDENTITY]) -> Option<Entries> {
     Some(entries)
 }
 
-/// The file of `entries` (in sorted order, so that one content is one file).
-fn encode(identity: &[u8; IDENTITY], mut entries: Vec<([u8; 16], [u8; 16])>) -> Vec<u8> {
-    entries.sort_unstable();
-    let mut bytes = Vec::with_capacity(HEADER + entries.len() * RECORD + blake3::OUT_LEN);
-    bytes.extend_from_slice(MAGIC);
-    bytes.extend_from_slice(identity);
-    for (key, name) in entries {
-        bytes.extend_from_slice(&key);
-        bytes.extend_from_slice(&name);
+/// Copy the records directly into the file buffer while holding the state lock.
+/// Allocate the digest space now so we can finish the snapshot in place.
+fn snapshot(
+    identity: &[u8; IDENTITY],
+    entries: impl ExactSizeIterator<Item = ([u8; 16], [u8; 16])>,
+) -> Vec<u8> {
+    let end = HEADER + entries.len() * RECORD;
+    let mut bytes = vec![0; end + blake3::OUT_LEN];
+    bytes[..MAGIC.len()].copy_from_slice(MAGIC);
+    bytes[MAGIC.len()..HEADER].copy_from_slice(identity);
+    let (records, _) = bytes[HEADER..end].as_chunks_mut::<RECORD>();
+    for (record, (key, name)) in records.iter_mut().zip(entries) {
+        record[..16].copy_from_slice(&key);
+        record[16..].copy_from_slice(&name);
     }
-    let digest = blake3::hash(&bytes);
-    bytes.extend_from_slice(digest.as_bytes());
     bytes
+}
+
+/// Sort and hash after releasing the state lock. Reading each unique key
+/// as big-endian preserves the v2 byte order without comparing blob names.
+fn finish_snapshot(bytes: &mut [u8]) {
+    let (body, digest) = bytes.split_at_mut(bytes.len() - blake3::OUT_LEN);
+    let (records, tail) = body[HEADER..].as_chunks_mut::<RECORD>();
+    debug_assert!(tail.is_empty());
+    records.sort_unstable_by_key(|record| u128::from_be_bytes(*record.first_chunk().unwrap()));
+    digest.copy_from_slice(blake3::hash(body).as_bytes());
 }
 
 /// Writes `bytes` to a temporary name beside `path`, renamed over it when
@@ -748,38 +847,12 @@ fn identity_now(dir: &Path) -> Option<[u8; IDENTITY]> {
 
 /// The settings a translation runs with, matching `crate::shader_cache::build`.
 fn translation_settings() -> [u8; 32] {
-    translation_settings_for(bogdy_shader::emit::host_float_bits())
+    crate::shader_cache::translation_settings()
 }
 
-fn translation_settings_for(float_bits: u32) -> [u8; 32] {
-    let mut hash = blake3::Hasher::new();
-    hash.update(&bogdy_shader::emit::loop_limit().to_le_bytes());
-    crate::descriptor::host::probe_view_limit();
-    hash.update(&bogdy_shader::emit::view_heap_limit().to_le_bytes());
-    hash.update(&bogdy_shader::emit::view_title_limit().to_le_bytes());
-    hash.update(&[u8::from(bogdy_shader::emit::host_uses_wave32())]);
-    hash.update(&bogdy_shader::emit::host_max_wave().to_le_bytes());
-    hash.update(&float_bits.to_le_bytes());
-    crate::shader_cache::hash_amd_settings(&mut hash);
-    hash.update(&[u8::from(bogdy_shader::emit::host_nvidia())]);
-    hash.update(&bogdy_shader::emit::shader_opt().to_le_bytes());
-    hash.update(&(bogdy_shader::SWITCHES.len() as u64).to_le_bytes());
-    for name in bogdy_shader::SWITCHES {
-        hash.update(&(name.len() as u64).to_le_bytes());
-        hash.update(name.as_bytes());
-        match std::env::var_os(name) {
-            Some(value) => {
-                let value = value.as_encoded_bytes();
-                hash.update(&[1]);
-                hash.update(&(value.len() as u64).to_le_bytes());
-                hash.update(value);
-            }
-            None => {
-                hash.update(&[0]);
-            }
-        }
-    }
-    *hash.finalize().as_bytes()
+#[cfg(test)]
+fn translation_settings_for(settings: &bogdy_shader::emit::EffectiveSettings) -> [u8; 32] {
+    bogdy_shader::emit::settings_hash(settings)
 }
 
 fn exe_hash() -> io::Result<[u8; 32]> {
@@ -839,8 +912,7 @@ fn module_bytes(path: &Path) -> std::io::Result<[u8; 32]> {
 fn affects_blobs(key: &OsStr) -> bool {
     let key = key.to_string_lossy().to_ascii_uppercase();
     (key.starts_with("BOGDY_") || key.starts_with("VKD3D_"))
-        // translation_settings_for already hashes the selected pass mask.
-        // For example, RX 9070 auto and an explicit "on" emit the same DXIL.
+        // Shared translation settings include the override and the selected mask.
         && key != "BOGDY_AMD_FAST_FP"
         && !RUNTIME_ONLY.contains(&key.as_str())
         && !RUNTIME_ONLY_PREFIXES.iter().any(|prefix| key.starts_with(prefix))
@@ -860,6 +932,28 @@ fn blob_env(vars: impl Iterator<Item = (OsString, OsString)>) -> Vec<(Vec<u8>, V
 mod tests {
     use super::*;
 
+    fn encode(identity: &[u8; IDENTITY], entries: Vec<([u8; 16], [u8; 16])>) -> Vec<u8> {
+        let mut bytes = snapshot(identity, entries.into_iter());
+        finish_snapshot(&mut bytes);
+        bytes
+    }
+
+    #[test]
+    fn checkpoint_sorts_by_the_full_key_and_preserves_key_name_pairs() {
+        let identity = [7; IDENTITY];
+        let entries = (0..513u32).rev().map(|n| {
+            let key = u128::from(n);
+            (key.to_be_bytes(), (!key).to_be_bytes())
+        });
+        let mut bytes = snapshot(&identity, entries);
+        finish_snapshot(&mut bytes);
+        let decoded = decode(&bytes, &identity).unwrap();
+        assert_eq!(decoded.len(), 513);
+        for key in 0..513u128 {
+            assert_eq!(decoded[&key.to_be_bytes()], (!key).to_be_bytes());
+        }
+    }
+
     fn parts() -> Parts {
         Parts {
             dir: b"F:/cache/pipelines/blobs".to_vec(),
@@ -876,9 +970,15 @@ mod tests {
 
     #[test]
     fn a_host_float_mode_changes_the_translation_identity() {
-        assert_ne!(translation_settings_for(0), translation_settings_for(1));
-        assert_ne!(translation_settings_for(1), translation_settings_for(0b111));
-        assert_eq!(translation_settings_for(0b101), translation_settings_for(0b101));
+        let settings = bogdy_shader::emit::effective_settings();
+        let with_bits = |bits| {
+            let mut copy = settings.clone();
+            copy.float_bits = bits;
+            translation_settings_for(&copy)
+        };
+        assert_ne!(with_bits(0), with_bits(1));
+        assert_ne!(with_bits(1), with_bits(0b111));
+        assert_eq!(with_bits(0b101), with_bits(0b101));
     }
 
     #[test]
@@ -915,19 +1015,45 @@ mod tests {
     #[test]
     fn the_environment_leaves_out_runtime_knobs() {
         let vars = [
+            "BOGDY_LOADED_DETILE", "BOGDY_SDL", "BOGDY_HDR_PAPER_WHITE", "BOGDY_HDR_MAX_NITS",
             "BOGDY_UPLOAD_ARENA_SHARED", "BOGDY_UPLOAD_ARENA_AHEAD", "BOGDY_HEAP_GROW_ONE", "BOGDY_UPLOAD_HEAP_RETAIN",
             "BOGDY_ASYNC_RESIDENT", "BOGDY_MIPS_READ_POOL", "BOGDY_TEXTURE_ALLOC_INFO_CACHE", "BOGDY_TEXHEAP_FAST_SEARCH",
+            "BOGDY_GEOMETRY_CHUNK_MB", "BOGDY_GEOMETRY_FULLEST_FIRST",
+            "BOGDY_FED_DIRECT", "BOGDY_RT_TRANSIENT_POOL",
+            "BOGDY_RT_COMPACT_SEGREGATE", "BOGDY_RT_SCOPED_BARRIERS",
+            "BOGDY_RT_PREBUILD_MEMO", "BOGDY_INDIRECT_ADAPTIVE_SPLIT",
+            "BOGDY_TEXTURE_ASYNC_UPLOAD", "BOGDY_CARD_PRELUDE",
+            "BOGDY_SAFECOPY_SSE2_CUTOFF", "BOGDY_DSTORAGE_STARVATION_GUARD", "BOGDY_OPUS_AVX2_SILK", "BOGDY_HOT_FLAGS_CACHE",
+            "BOGDY_THIN_BOOST_CAP_STREAMING", "BOGDY_THIN_STEAL_SMALLEST", "BOGDY_THIN_PREFIX_FLUSH",
+            "BOGDY_STAGE_QUICK_META", "BOGDY_COPY_SIMPLE_FAST_WRITE", "BOGDY_COMPACT_TRANSIENT_CACHE",
+            "BOGDY_EVIDENCE_TELEMETRY", "BOGDY_EVIDENCE_INVENTORY", "BOGDY_EVIDENCE_TEST_SOURCE_FALLBACK",
             "BOGDY_CARD_HEAP_MB", "BOGDY_TEX_BLOCK_MB", "BOGDY_COMPACT_TIMING", "BOGDY_COMPACT_TEXTURES",
+            "BOGDY_PREPARE_FORCE_PIPELINES", "BOGDY_WEATHER",
             "BOGDY_PRELOAD", "BOGDY_PRELOAD_FLUSH_S", "BOGDY_KEEP_GRAPHICS_PIPELINES", "BOGDY_KEEP_DRAWN_PIPELINES",
             "BOGDY_KEEP_WORLD_LOAD", "BOGDY_QUAD_PREWARM", "BOGDY_QUAD_VARIANT_WAIT", "BOGDY_PIPELINE_BLOBS_MEMORY_MB",
             "BOGDY_PIPELINE_WAIT_MS", "BOGDY_PIPELINE_HOLD_PRIORITY", "BOGDY_WORKER_STACK_MB", "BOGDY_LOG",
             "BOGDY_LOG_FILE", "BOGDY_CARD_TIMES", "BOGDY_WARM_MANIFEST", "BOGDY_HIDE_PIPELINE_BANNER",
-            "BOGDY_GAME_LANGUAGE", "BOGDY_WEATHER_FIX", "BOGDY_VSYNC", "BOGDY_NO_TEARING", "bogdy_log", "PATH", "BOGDYX",
-            "BOGDY_SHADER_REPLACE", "VKD3D_CONFIG", "BOGDY_PRELOADX", "Bogdy_Pipeline_Blobs",
+            "BOGDY_GAME_LANGUAGE", "BOGDY_WEATHER_FIX", "BOGDY_RAIN_FIX", "BOGDY_VSYNC", "BOGDY_NO_TEARING", "bogdy_log", "PATH", "BOGDYX",
+            "BOGDY_SHADER_REPLACE", "VKD3D_CONFIG", "BOGDY_PRELOADX", "Larp_Pipeline_Blobs",
         ];
         let env = blob_env(vars.iter().rev().map(|k| (OsString::from(k), OsString::from("v"))));
         let names: Vec<&[u8]> = env.iter().map(|(k, _)| k.as_slice()).collect();
-        assert_eq!(names, [&b"BOGDY_PRELOADX"[..], b"BOGDY_SHADER_REPLACE", b"Bogdy_Pipeline_Blobs", b"VKD3D_CONFIG"]);
+        assert_eq!(names, [&b"BOGDY_PRELOADX"[..], b"BOGDY_SHADER_REPLACE", b"Larp_Pipeline_Blobs", b"VKD3D_CONFIG"]);
+    }
+
+    #[test]
+    fn view_stripes_only_changes_runtime_locking() {
+        let base = parts();
+        let with = |key: &str, value: &str| {
+            let mut changed = base.clone();
+            changed.env.extend(blob_env([(OsString::from(key), OsString::from(value))].into_iter()));
+            changed.identity()
+        };
+        let absent = base.identity();
+        assert_eq!(with("BOGDY_VIEW_STRIPES", "0"), absent);
+        assert_eq!(with("BOGDY_VIEW_STRIPES", "1"), absent);
+        assert_eq!(with("Larp_View_Stripes", "1"), absent);
+        assert_ne!(with("BOGDY_VIEW_STRIPES_EXTRA", "1"), absent);
     }
 
     #[test]
@@ -940,50 +1066,65 @@ mod tests {
             decode(&bytes, &changed.identity())
         };
         for key in [
+            "BOGDY_LOADED_DETILE", "BOGDY_SDL", "BOGDY_HDR_PAPER_WHITE", "BOGDY_HDR_MAX_NITS", "BOGDY_HDR_REFRESH",
             "BOGDY_NO_TEARING", "BOGDY_PERF_OVERLAY", "BOGDY_PANEL_SCALE", "BOGDY_OVERLAY_THEME", "BOGDY_DLSS_PRESET",
-            "BOGDY_XESS_FG", "Bogdy_Input_Script", "BOGDY_PROMPTS", "BOGDY_MNK_BINDINGS", "BOGDY_DS_TRIGGERS",
+            "BOGDY_XESS_FG", "Larp_Input_Script", "BOGDY_PROMPTS", "BOGDY_MNK_BINDINGS", "BOGDY_DS_TRIGGERS",
             "BOGDY_DS_TRIGGER_STRENGTH", "BOGDY_DS_TRIGGER_RUMBLE", "BOGDY_DS_HAPTICS", "BOGDY_DS_LIGHTBAR",
-            "BOGDY_DS_TOUCHPAD", "BOGDY_DS_SDL", "BOGDY_OWNED", "BOGDY_DSTORAGE_CACHE_GB", "BOGDY_SUBRENDER_WORKERS",
+            "BOGDY_DS_TOUCHPAD", "BOGDY_DS_SDL", "BOGDY_OWNED", "BOGDY_DSTORAGE_CACHE_GB", "BOGDY_DSTORAGE_PRIORITY",
+            "BOGDY_SUBRENDER_WORKERS", "BOGDY_ADAPTIVE_MIP_LIMITS",
             "BOGDY_ASYNC_COMPUTE", "BOGDY_HOST_RAM_FLOOR_MB", "BOGDY_RECORD_PRIORITY", "BOGDY_TEXTURE_AT_CACHE",
-            "BOGDY_TITLE_PRIORITY_MAX", "BOGDY_AUDIO_LOGICAL_CAP", "BOGDY_AUDIO_TIMING",
-            "BOGDY_MIXER_CADENCE", "BOGDY_PIPELINE_RECOVERY",
+            "BOGDY_TITLE_PRIORITY_MAX", "BOGDY_CORES", "BOGDY_AUDIO_CORES", "BOGDY_AUDIO_LOGICAL_CAP",
+            "BOGDY_AUDIO_MMCSS", "BOGDY_AUDIO_TIMING",
+            "BOGDY_MIXER_CADENCE", "BOGDY_PIPELINE_RECOVERY", "BOGDY_RAIN_FIX",
             "BOGDY_PIPELINE_WORKERS", "BOGDY_IN_WORLD_PIPELINE_WORKERS", "BOGDY_PRELOAD_THREADS", "BOGDY_PRELOAD_CPU",
             "BOGDY_CONTROLS", "BOGDY_NV_COMPILER_PRIO", "BOGDY_LAZY_PIPELINES", "BOGDY_LAZY_DRAWN_REPLAY",
+            "BOGDY_CUT_PSO_PRELOAD", "BOGDY_WARM_SIBLINGS",
             "BOGDY_DATA_DIR", "BOGDY_TILES_AFTER_COPIES", "BOGDY_COMPILER_GUARD", "BOGDY_AMD_FAST_FP",
-            "BOGDY_SHADOW_SLABS", "BOGDY_COPY_SLAB", "BOGDY_DEFER_LISTS",
+            "BOGDY_SHADOW_SLABS", "BOGDY_COPY_SLAB", "BOGDY_DEFER_LISTS", "BOGDY_ALLOCATOR_RESETS",
             "BOGDY_DLSS_BIAS_MASK", "BOGDY_ALIAS_SHARE", "BOGDY_ALIAS_OWN", "BOGDY_ALIAS_WHOLE", "BOGDY_ALIAS_SHARE_MIN",
-            "BOGDY_THIN_THREADS", "BOGDY_THIN_EARLY_PRIORITY", "BOGDY_THIN_LARGEST_FIRST", "BOGDY_THIN_TRACE_MS",
-            "BOGDY_THIN_BOOST", "BOGDY_THIN_REWRITE_BOOST", "BOGDY_THIN_SLOW_MS", "BOGDY_DSTORAGE_YIELD_MS",
-            "BOGDY_SKIP_EMPTY_DRAWS",
-            "BOGDY_PROFILE", "BOGDY_PROFILE_US", "BOGDY_PROFILE_THREADS",
+            "BOGDY_POOL_PACK", "BOGDY_UHD_PACK", "BOGDY_SWAP_BUFFERS", "BOGDY_BUFFER_SEQ_ISOLATE", "BOGDY_PLACED_UNMAP_EVICT",
+            "BOGDY_THIN_STREAM_YIELD", "BOGDY_THIN_THREADS", "BOGDY_THIN_EARLY_PRIORITY", "BOGDY_THIN_LARGEST_FIRST", "BOGDY_THIN_TRACE_MS",
             "BOGDY_DRIVER_CACHE_TRIM", "BOGDY_KEEP_MIN_FREE_MB", "BOGDY_INFLATE_CACHE_MB", "BOGDY_INFLATE_STATS", "BOGDY_ARENA_KEEP",
             "BOGDY_CAPTURE", "BOGDY_CAPTURE_FULLRES", "BOGDY_CAPTURE_WORLD", "BOGDY_CAPTURE_WORLD_EVERY",
             "BOGDY_CAPTURE_FRAMES",
             "BOGDY_REPLAY_CAPTURE", "BOGDY_REPLAY_AFTER", "BOGDY_REPLAY_LIVE", "BOGDY_REPLAY_UNPACED",
             "BOGDY_TABLE_REPLAY_CAPTURE", "BOGDY_TABLE_REPLAY_AFTER",
-            "BOGDY_RR_FRESH_FRAMES", "BOGDY_PSO_BIND_TRACE_US", "BOGDY_PSO_PREBIND", "BOGDY_REFUSAL_PARK",
-            "BOGDY_AMD_WORKER_CAP", "BOGDY_VIEW_STRIPES", "BOGDY_FSR_FG_PROXY",
-            "BOGDY_FSR_HUDLESS", "BOGDY_FSR_FG_PACING_TUNING", "BOGDY_ANTILAG_WITH_FG",
-            "BOGDY_FG_EVEN_START", "BOGDY_FG_PACE_MADE", "BOGDY_FG_TAKE_DUE",
-            "BOGDY_FG_SHOWN_METER", "BOGDY_CARD_WAIT", "BOGDY_CARD_WAIT_BOUND_S",
-            "BOGDY_DSTORAGE_WORKERS", "BOGDY_DSTORAGE_PRIORITY", "BOGDY_VRAM_GUARD",
-            "BOGDY_VRAM_TARGET_PCT", "BOGDY_AMD_VRAM_PCT", "BOGDY_WRITERS", "BOGDY_CORES",
-            "BOGDY_CORE_THREADS", "BOGDY_PRIORITY_BOOST", "BOGDY_COPY_ON_GRAPHICS",
-            "BOGDY_WHOLE_GEOMETRY", "BOGDY_GPU_UPLOAD", "BOGDY_COLD_SKIP", "BOGDY_MEM_LOG",
-            "BOGDY_AUDIO_ASYNC", "BOGDY_AUDIO_BUFFER_MS", "BOGDY_AUDIO_PRIORITY",
-            "BOGDY_HAPTICS_GAIN_DB", "BOGDY_HAPTICS_LOG", "BOGDY_DUALSENSE",
-            "BOGDY_HIDE_PAD_CURSOR", "BOGDY_PAD_EFFECTS_LOG", "BOGDY_PAD_SECONDS",
-            "BOGDY_D3D12_DRED", "BOGDY_D3D12_DEBUG", "BOGDY_D3D12_GBV", "BOGDY_RT_HOLD_FRAMES",
+            "BOGDY_RR_FRESH_FRAMES", "BOGDY_PSO_BIND_TRACE_US", "BOGDY_PSO_PREBIND",
+            "BOGDY_FRAME_RATE", "BOGDY_FRAME_CATCH_UP", "BOGDY_FLIP_REBASE", "BOGDY_PRESENT_MAX_INFLIGHT",
+            "BOGDY_MEM_LOG", "BOGDY_LOG_FILE",
+            "BOGDY_TRANSITION_RUNS", "BOGDY_COALESCE_LIST_BARRIERS",
+            "BOGDY_SHARPENING", "BOGDY_SHARPENER", "BOGDY_SHARPEN_RCAS_TILE",
+            "BOGDY_DLSS_PATH", "BOGDY_FSR_PATH", "BOGDY_XESS_PATH",
+            "BOGDY_STRIPED_SWEEP", "BOGDY_UPLOAD_TAILS",
+            "BOGDY_DISABLE_ECOQOS", "BOGDY_PROMOTED_STAGE_CACHE",
+            "BOGDY_HEAP_PASS_DEFER_WAIT", "BOGDY_ENTRY_BUSY_DIRECT", "BOGDY_HEAP_SCATTER", "BOGDY_HEAP_GAP",
+            "BOGDY_ASYNC_PRELUDE_SPLIT", "BOGDY_CARD_CLOCK",
+            "BOGDY_DSTORAGE_STORE_ZLIB", "BOGDY_DSTORAGE_ZLIB_CAP_MB", "BOGDY_INFLATE", "BOGDY_DSTORAGE_CACHE_CHECK",
+            "BOGDY_STAGED_MEMO", "BOGDY_TRANSIENT_TABLE_CACHE", "BOGDY_BUNDLE_RECORD_CACHE", "BOGDY_DSP_SIMD", "BOGDY_COALESCE_MIXED_BARRIERS",
+            "BOGDY_TEXEVENT_THREADS", "BOGDY_XMA_SIMD",
+            "BOGDY_SUBRENDER_LPT", "BOGDY_SUBRENDER_FAST_POP", "BOGDY_SUBRENDER_A2_FIRST",
+            "BOGDY_SUBRENDER_BOOST_PRIORITY",
+            "BOGDY_LPT_HOIST_DEP", "BOGDY_LPT_DYNAMIC_POP",
+            "BOGDY_LIGHTING_SPLIT", "BOGDY_LIGHTING_SPLIT_3WAY", "BOGDY_LIGHTING_SPLIT_4WAY",
+            "BOGDY_LIGHTING_3WAY_SYNC", "BOGDY_LIGHTING_BOOST", "BOGDY_LIGHTING_PROF",
+            "BOGDY_P11_SPLIT", "BOGDY_RT_PHASE_BOOST",
+            "BOGDY_SEND_AS_PREPARED", "BOGDY_SEND_AS_PREPARED_PARTS", "BOGDY_SEND_AS_PREPARED_MIN_WEIGHT",
+            "BOGDY_SEND_AS_PREPARED_MAX_INFLIGHT",
+            "BOGDY_SL_REFLEX_LIMIT", "BOGDY_SL_REFLEX_MARKERS_OPT", "BOGDY_SL_REFLEX_SLEEP",
+            "BOGDY_D3D12_BG_MODE", "BOGDY_REFLEX_WITH_XEFG", "BOGDY_REFLEX_CPU_SLEEP",
         ] {
             let entries = with(key).unwrap_or_else(|| panic!("{key} invalidated the manifest"));
             assert_eq!(entries.get(&name(1)), Some(&name(2)));
         }
         for key in [
-            "BOGDY_INPUT_SCRIPT_2", "BOGDY_DS_UNKNOWN", "BOGDY_MIP_BIAS", "BOGDY_MIP_EARLY", "BOGDY_SHADER_REPLACE", "BOGDY_DLSS_INT8",
+            "BOGDY_INPUT_SCRIPT_2", "BOGDY_DS_UNKNOWN", "BOGDY_MIP_BIAS", "BOGDY_SHADER_REPLACE", "BOGDY_DLSS_INT8",
             "BOGDY_MODS_DIR", "BOGDY_NO_MODS", "BOGDY_MNK",
             "BOGDY_CAPTURE_UNKNOWN", "BOGDY_CAPTURE_WORLD_UNKNOWN", "BOGDY_CAPTUREX",
             "BOGDY_REPLAY_UNKNOWN", "BOGDY_TABLE_REPLAY_UNKNOWN",
+            "BOGDY_FSR_PATH_EXTRA",
             "BOGDY_MIXER_CADENCE_UNKNOWN", "BOGDY_PIPELINE_RECOVERY_UNKNOWN",
+            "BOGDY_FRAME_RATE_UNKNOWN", "BOGDY_MEM_LOG_UNKNOWN",
+            "BOGDY_SEND_AS_PREPARED_UNKNOWN",
             "BOGDY_MFG_UNLOCKER", "BOGDY_RT", "BOGDY_AMD_GLASS_PREPASS", "VKD3D_CONFIG",
         ] {
             assert!(with(key).is_none(), "{key} must stay in the identity");
@@ -991,8 +1132,92 @@ mod tests {
     }
 
     #[test]
+    fn runtime_switches_preserve_blob_and_manifest_identity() {
+        let base = parts();
+        let bytes = encode(&base.identity(), vec![(name(1), name(2))]);
+        for key in [
+            "BOGDY_INSTANCE_LIST_GUARD", "BOGDY_RECORD_POOL", "BOGDY_NR_DIRECT_LEGACY",
+            "BOGDY_LIGHTING_SPLIT", "BOGDY_P11_SPLIT", "BOGDY_FRAME_CATCH_UP",
+        ] {
+            for spelling in [key.to_owned(), key.replace("BOGDY_", "Larp_")] {
+                assert!(!affects_blobs(OsStr::new(&spelling)));
+                assert!(affects_blobs(OsStr::new(&format!("{spelling}_EXTRA"))));
+                for value in ["0", "1"] {
+                    let mut changed = base.clone();
+                    changed.env.extend(blob_env([(OsString::from(&spelling), OsString::from(value))].into_iter()));
+                    assert_eq!(base.identity(), changed.identity());
+                    assert_eq!(decode(&bytes, &changed.identity()).unwrap().get(&name(1)), Some(&name(2)));
+                }
+            }
+        }
+        assert!(affects_blobs(OsStr::new("BOGDY_MFG_UNLOCKER")));
+    }
+
+    #[test]
+    fn nonrt_vram_switches_preserve_blob_and_manifest_identity() {
+        let base = parts();
+        let bytes = encode(&base.identity(), vec![(name(1), name(2))]);
+        for key in [
+            "BOGDY_PLACE_MOVE", "BOGDY_COPY_ADMIT_RESERVE_MB", "BOGDY_COPY_SLAB_BUDGET", "BOGDY_COPY_SLAB_BINS", "BOGDY_COPY_SLAB_REUSE",
+            "BOGDY_BIND_SPARE_TRIM", "BOGDY_IDLE_INDIRECT_CAP_MB",
+            "BOGDY_ASYNC_CLOSE", "BOGDY_CBV_SCRATCH_REUSE", "BOGDY_SECONDARY_MIP_BIAS",
+        ] {
+            assert!(affects_blobs(OsStr::new(&format!("{key}_EXTRA"))));
+            for spelling in [key.to_owned(), key.to_ascii_lowercase()] {
+                assert!(!affects_blobs(OsStr::new(&spelling)));
+                for value in ["0", "1", "auto", "dry", "16", "768"] {
+                    let mut changed = base.clone();
+                    changed.env.extend(blob_env([(OsString::from(&spelling), OsString::from(value))].into_iter()));
+                    assert_eq!(base.identity(), changed.identity());
+                    assert_eq!(decode(&bytes, &changed.identity()).unwrap().get(&name(1)), Some(&name(2)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rt_memory_settings_preserve_blob_and_manifest_identity() {
+        let base = parts();
+        let bytes = encode(&base.identity(), vec![(name(1), name(2))]);
+        for key in ["BOGDY_RT_COMPACT_PREBUILT", "BOGDY_RT_COMPACT_MOST", "BOGDY_RT_SLAB_HEAPS"] {
+            assert!(!affects_blobs(OsStr::new(key)));
+            for value in ["0", "1", "256"] {
+                let mut changed = base.clone();
+                changed.env.extend(blob_env([(OsString::from(key), OsString::from(value))].into_iter()));
+                assert_eq!(base.identity(), changed.identity());
+                assert_eq!(decode(&bytes, &changed.identity()).unwrap().get(&name(1)), Some(&name(2)));
+            }
+        }
+    }
+
+    #[test]
+    fn view_age_and_rtas_copy_barrier_preserve_the_warm_manifest() {
+        for name in ["BOGDY_VIEW_AGE", "BOGDY_RTAS_COPY_BARRIER"] {
+            assert!(RUNTIME_ONLY.contains(&name));
+            assert!(!affects_blobs(OsStr::new(name)));
+        }
+    }
+
+    #[test]
+    fn worker_counts_preserve_the_warm_manifest() {
+        // A warm start adds workers unless one of the first three asks for a
+        // count. Asking must not itself make the next start a cold one.
+        for name in [
+            "BOGDY_PIPELINE_WORKERS", "BOGDY_PRELOAD_THREADS", "BOGDY_PRELOAD_CPU",
+            "BOGDY_IN_WORLD_PIPELINE_WORKERS", "BOGDY_PIPELINE_RECOVERY",
+        ] {
+            assert!(!affects_blobs(OsStr::new(name)), "{name}");
+        }
+    }
+
+    #[test]
     fn runtime_knobs_never_name_a_description_input() {
-        let inputs = bogdy_shader::SWITCHES.iter().copied().chain(["BOGDY_SHADER_REPLACE", "BOGDY_PIPELINE_BLOBS"]);
+        let inputs = bogdy_shader::SWITCHES
+            .iter()
+            .chain(bogdy_shader::emit::key::LATER_SWITCHES)
+            .copied()
+            .filter(|&name| name != "BOGDY_AMD_FAST_FP")
+            .chain(["BOGDY_SHADER_REPLACE", "BOGDY_PIPELINE_BLOBS"]);
         for input in inputs {
             assert!(affects_blobs(OsStr::new(input)), "{input} is left out of the identity");
             assert!(!RUNTIME_ONLY.contains(&input), "{input} is listed as runtime-only");

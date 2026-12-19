@@ -52,10 +52,10 @@ impl Fields {
             AddressU: D3D12_TEXTURE_ADDRESS_MODE(self.address[0] as i32),
             AddressV: D3D12_TEXTURE_ADDRESS_MODE(self.address[1] as i32),
             AddressW: D3D12_TEXTURE_ADDRESS_MODE(self.address[2] as i32),
-            // upstream 94e3ef8: leave BOGDY_MIP_BIAS to the shared host policy.
+            // Tequila 94e3ef8: leave BOGDY_MIP_BIAS to the shared host policy.
             MipLODBias: self.bias,
             MaxAnisotropy: if aniso {
-                raised_anisotropy(reduction << 7 | filter, self.anisotropy).clamp(1, 16)
+                self.anisotropy.clamp(1, 16)
             } else {
                 1
             },
@@ -72,46 +72,24 @@ impl Fields {
     }
 }
 
-/// `BOGDY_ANISOTROPY` (or the settings file's `anisotropy`): a sampler
-/// descriptor the title made anisotropic and plain (not comparison, minimum
-/// or maximum) filters with at least N (2 to 16). Unset, `title`, `off`, `0`
-/// or another value: the title's own. Read once, at the first sampler made.
-pub(crate) fn raised_anisotropy(filter: u32, anisotropy: u32) -> u32 {
-    static AT_LEAST: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    let at_least = *AT_LEAST.get_or_init(|| {
-        let at_least = anisotropy_asked(bogdy_core::switches::var("BOGDY_ANISOTROPY").as_deref());
-        tracing::info!(at_least, "samplers: anisotropic samplers filter with at least this (0: the title's own; BOGDY_ANISOTROPY)");
-        at_least
-    });
-    raised(filter, anisotropy, at_least)
+/// `BOGDY_SECONDARY_MIP_BIAS`: include the console's secondary sampler LOD bias
+/// (word 12) when building host samplers. Defaults on; `0` / `off` disables it
+/// for matched visual comparisons.
+fn secondary_bias_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    crate::perf_flags::env_bool(&ON, "BOGDY_SECONDARY_MIP_BIAS", "secondary sampler mip bias")
 }
 
-/// The least anisotropy a switch's text asks for (0: the title's own).
-fn anisotropy_asked(text: Option<&str>) -> u32 {
-    text.map_or("", str::trim)
-        .trim_end_matches(['x', 'X'])
-        .parse::<u32>()
-        .ok()
-        .filter(|n| (2..=16).contains(n))
-        .unwrap_or(0)
-}
-
-/// [`raised_anisotropy`] for a given `at_least` (0: off).
-fn raised(filter: u32, anisotropy: u32, at_least: u32) -> u32 {
-    /// D3D12_FILTER_ANISOTROPIC and D3D12_FILTER_MIN_MAG_ANISOTROPIC_MIP_POINT, plain reduction.
-    const PLAIN_ANISOTROPIC: [u32; 2] = [0x55, 0x54];
-    if at_least == 0 || !PLAIN_ANISOTROPIC.contains(&filter) {
-        return anisotropy;
-    }
-    anisotropy.max(at_least).min(16)
-}
-
-/// LOD_BIAS_SEC is a signed 1.4 field. Decode it before the optional
-/// host-wide adjustment in mip_bias. Preserve a lone primary bias bitwise.
-fn level_bias(primary: f32, secondary: f32) -> f32 {
+/// Secondary bias is signed 1.4. Combine the title fields before the
+/// shared host policy runs, preserving a lone primary (including -0).
+fn level_bias(primary: f32, secondary: f32, use_secondary: bool) -> f32 {
     let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
     let primary = finite(primary);
-    let secondary = finite(secondary).clamp(-2.0, 31.0 / 16.0);
+    let secondary = if use_secondary {
+        finite(secondary).clamp(-2.0, 31.0 / 16.0)
+    } else {
+        0.0
+    };
     let sum = if secondary == 0.0 { primary } else { primary + secondary };
     sum.clamp(D3D12_MIP_LOD_BIAS_MIN, D3D12_MIP_LOD_BIAS_MAX)
 }
@@ -130,7 +108,7 @@ pub(crate) fn console(words: &[u32; 27]) -> D3D12_SAMPLER_DESC {
         address: [words[6], words[7], words[8]],
         min_lod: f(9),
         max_lod: f(10),
-        bias: level_bias(f(11), f(12)),
+        bias: level_bias(f(11), f(12), secondary_bias_enabled()),
         anisotropy: words[13],
         compare: words[16],
         border: [f(17), f(18), f(19), f(20)],
@@ -140,24 +118,36 @@ pub(crate) fn console(words: &[u32; 27]) -> D3D12_SAMPLER_DESC {
 
 #[cfg(test)]
 mod tests {
-    use super::console;
+    use super::*;
 
     #[test]
-    fn console_combines_the_two_bias_words_before_host_policy() {
+    fn combine_bias_words_before_host_policy() {
         let mut words = [0; 27];
         for (primary, secondary, expected) in [
-            (0.0f32, -1.5f32, -1.5),
+            (0.0f32, -1.5f32, -1.5f32),
             (-0.25, -2.0, -2.25),
+            (-0.0, -0.0, -0.0),
+            (1.0, 31.0 / 16.0, 2.9375),
             (1.0, 3.0, 2.9375),
             (f32::NAN, -4.0, -2.0),
             (0.5, f32::INFINITY, 0.5),
-            (15.0, 1.0, super::D3D12_MIP_LOD_BIAS_MAX),
-            (-15.0, -2.0, super::D3D12_MIP_LOD_BIAS_MIN),
+            (f32::NEG_INFINITY, f32::NAN, 0.0),
+            (15.0, 1.0, D3D12_MIP_LOD_BIAS_MAX),
+            (-15.0, -2.0, D3D12_MIP_LOD_BIAS_MIN),
+            (f32::MAX, 0.0, D3D12_MIP_LOD_BIAS_MAX),
         ] {
             words[11] = primary.to_bits();
             words[12] = secondary.to_bits();
-            assert_eq!(console(&words).MipLODBias, expected);
+            assert_eq!(console(&words).MipLODBias.to_bits(), expected.to_bits());
         }
+    }
+
+    #[test]
+    fn disabled_secondary_bias_ignores_word_12_and_preserves_primary() {
+        assert_eq!(level_bias(0.0, -1.5, false).to_bits(), 0.0f32.to_bits());
+        assert_eq!(level_bias(-0.0, -1.5, false).to_bits(), (-0.0f32).to_bits());
+        assert_eq!(level_bias(-0.25, -2.0, false).to_bits(), (-0.25f32).to_bits());
+        assert_eq!(level_bias(f32::NAN, -2.0, false).to_bits(), 0.0f32.to_bits());
     }
 
     #[test]

@@ -1,5 +1,5 @@
 // The layer's use of D3D12 Memory Allocator (D3D12MemAlloc.h, D3D12MemAlloc.cpp: AMD's, v3.3.0, as
-// released; LICENSE.txt, NOTICES.txt), as C functions for `bogdy_gpu::texheap`.
+// released; LICENSE.txt, NOTICES.txt), as C functions for `larp_gpu::texheap`.
 //
 // A texture is placed in a piece of a heap in one of the allocator's pools. Render and depth
 // targets have a separate pool for the lowest resource heap tier. The non-target pools are
@@ -23,14 +23,14 @@
 // the texture, whoever held it last. It is held through a `Piece` of this file's, which counts what
 // each heap of the pools holds: a heap goes back to the system only once it is empty, so the layer
 // moves the textures out of the heaps that hold little (`bogdy_d3d12ma_sparse`,
-// `bogdy_d3d12ma_relocate`, `crate::mips` `compact`), and those heaps empty. (upstream PR #5691.)
+// `bogdy_d3d12ma_relocate`, `crate::mips` `compact`), and those heaps empty. (LarpCity PR #5691.)
 //
 // No exception leaves this file: its functions are called from Rust, and an exception unwound
 // across that boundary ends the process. The counts of the heaps grow a map and a vector, which may
 // throw `std::bad_alloc` when the process is short of memory, as it is when the card is past its
 // budget; each exported function catches what is thrown, gives back what it took (the allocator's
 // allocation of a piece not yet held), and answers `E_OUTOFMEMORY` (`E_FAIL` for anything else),
-// or for those that answer nothing, the empty answer. (upstream PR #5691.)
+// or for those that answer nothing, the empty answer. (LarpCity PR #5691.)
 #include "D3D12MemAlloc.h"
 
 #include <algorithm>
@@ -43,7 +43,7 @@
 #include <vector>
 
 // For the tests (`texheap`): the next this many growths of the heaps' counts throw as an
-// allocation that fails would. Zero otherwise. (upstream PR #5691.)
+// allocation that fails would. Zero otherwise. (LarpCity PR #5691.)
 static std::atomic<int> fail_growths{0};
 
 extern "C" void bogdy_d3d12ma_fail_growths(int count) { fail_growths = count; }
@@ -73,7 +73,7 @@ static const GUID PIECE = { 0x5c2e8e1b, 0x93f4, 0x4b0c, { 0xa6, 0xd1, 0x3e, 0x7f
 
 namespace D3D12MA {
 // D3D12MemAlloc.cpp: the TLSF worst-case search narrowed to the lists that can hold the allocation.
-extern std::atomic<bool> g_BogdyTlsfNarrowSearch;
+extern std::atomic<bool> g_LarpTlsfNarrowSearch;
 }
 
 // `bogdy_d3d12ma_create`'s flags.
@@ -131,7 +131,7 @@ struct Heaps {
     // Each pool's heap size, by pool.
     UINT64 sizes[5];
     // The bytes of pieces taken in each heap of the pools, by heap.
-    // (upstream PR #5691.)
+    // (LarpCity PR #5691.)
     std::mutex lock;
     struct Held {
         UINT64 taken;
@@ -154,13 +154,20 @@ static D3D12_HEAP_FLAGS holds(int target) {
 
 // The pool of a non-committed texture: targets apart, then by 4 KiB
 // alignment and size.
-static int pool_for(bool target, bool on_small, UINT64 size) {
+static constexpr int pool_for(bool target, bool on_small, UINT64 size) {
     if (target) return 1;
     if (on_small) return 2;
     if (size <= MEDIUM_MOST) return 0;
     if (size <= LARGE_MOST) return 3;
     return 4;
 }
+
+// Keep the order reported by the card memory summary in sync with placement.
+static_assert(pool_for(false, false, MEDIUM_MOST) == 0);
+static_assert(pool_for(true, false, MEDIUM_MOST) == 1);
+static_assert(pool_for(false, true, 4096) == 2);
+static_assert(pool_for(false, false, LARGE_MOST) == 3);
+static_assert(pool_for(false, false, LARGE_MOST + 1) == 4);
 
 // A pool's heap size for pools of `block` bytes.
 static UINT64 block_for_pool(UINT64 block, int pool) {
@@ -171,7 +178,7 @@ static UINT64 block_for_pool(UINT64 block, int pool) {
 }
 
 // A texture's piece, as its private data: the allocator's allocation, and for a piece of a pool's
-// heap its count in `Heaps::taken`, given back with the piece. (upstream PR #5691.)
+// heap its count in `Heaps::taken`, given back with the piece. (LarpCity PR #5691.)
 struct Piece final : IUnknown {
     std::atomic<ULONG> refs{1};
     Heaps* heaps;
@@ -253,7 +260,7 @@ static HRESULT create(ID3D12Device* device, IDXGIAdapter* adapter, UINT64 block,
     for (D3D12MA::Pool*& pool : made->pools) pool = nullptr;
     made->block = block;
     made->cache = (flags & BOGDY_D3D12MA_INFO_CACHE) != 0;
-    D3D12MA::g_BogdyTlsfNarrowSearch.store((flags & BOGDY_D3D12MA_NARROW_SEARCH) != 0, std::memory_order_relaxed);
+    D3D12MA::g_LarpTlsfNarrowSearch.store((flags & BOGDY_D3D12MA_NARROW_SEARCH) != 0, std::memory_order_relaxed);
     for (int i = 0; i < 5; ++i) made->sizes[i] = block_for_pool(block, i);
     HRESULT hr = D3D12MA::CreateAllocator(&desc, &made->allocator);
     for (int i = 0; SUCCEEDED(hr) && i < 5; ++i) {
@@ -345,7 +352,7 @@ static bool on_4k(Heaps* heaps, ID3D12Device* device, D3D12_RESOURCE_DESC* desc,
 }
 
 // A texture of `desc` in `state` placed at `piece`, which it holds from then on; the piece is given
-// back where it cannot be made. (upstream PR #5691.)
+// back where it cannot be made. (LarpCity PR #5691.)
 static HRESULT made_at(Heaps* heaps, ID3D12Device* device, Piece* piece, const D3D12_RESOURCE_DESC* desc,
                        D3D12_RESOURCE_STATES state, ID3D12Resource** texture) {
     (void)heaps;
@@ -448,7 +455,7 @@ extern "C" void bogdy_d3d12ma_bytes(Heaps* heaps, UINT64* all, UINT64* taken) {
 }
 
 // Where `texture`'s piece lies: its heap (as a number; 0 for a texture with a heap of its own or not
-// placed here), the bytes taken in that heap, and the heap's size. (upstream PR #5691.)
+// placed here), the bytes taken in that heap, and the heap's size. (LarpCity PR #5691.)
 extern "C" void bogdy_d3d12ma_where(Heaps* heaps, ID3D12Resource* texture, UINT64* heap, UINT64* taken, UINT64* size) {
     *heap = 0;
     *taken = 0;
@@ -505,12 +512,6 @@ extern "C" UINT64 bogdy_d3d12ma_sparse_page(UINT64 scan, UINT64 count, UINT64 ca
 // JamesCicada #1675 and hodenbaer #1580. Only a pool with both a sparse
 // source and space in a fuller heap can contribute to the fragmentation
 // gate. Empty retained heaps are absent from taken and cannot absorb moves.
-// The heaps of the pools for textures that are no targets that hold no more than
-// `most` thousandths of their size, those that hold least first, at most `cap` of them into
-// `sparse` (as numbers, as `bogdy_d3d12ma_where` gives them); `count` is how many. `free` is the free
-// bytes of the other heaps of those pools: what moving the textures out of the sparse ones can take.
-// Where the list could not be grown (memory there was not), no heap is found and nothing is free:
-// nothing is moved this time, and the next look tries again. (upstream PR #5691.)
 extern "C" void bogdy_d3d12ma_sparse(Heaps* heaps, UINT64 most, UINT64* sparse, UINT64 cap, UINT64* count, UINT64* free) {
     *count = 0;
     *free = 0;
@@ -580,7 +581,7 @@ static_assert(!fuller(10, 10) && !fuller(0, 10) && fuller(11, 10));
 // A texture like `old` (its description and pool) in `state`, placed in the free space of a heap
 // there is that holds more than `old`'s heap holds: no heap is made for it. `old` is left as it is;
 // the caller copies it into the new texture and lets it go. Fails (E_FAIL) where there is no such
-// place, or `old` was not placed in a pool's heap. (upstream PR #5691.)
+// place, or `old` was not placed in a pool's heap. (LarpCity PR #5691.)
 static HRESULT relocate(Heaps* heaps, ID3D12Device* device, ID3D12Resource* old, D3D12_RESOURCE_STATES state,
                        ID3D12Resource** texture, UINT64* bytes, Refusal& refusal) {
     Piece* from = piece_of(old);
@@ -649,7 +650,9 @@ extern "C" HRESULT bogdy_d3d12ma_relocate(Heaps* heaps, ID3D12Device* device, ID
 
 // The pools' heaps: their count and bytes (a pass over them, for a line said now and then). What
 // `bogdy_d3d12ma_bytes` counts beyond these bytes is in heaps of one texture.
-extern "C" void bogdy_d3d12ma_blocks(Heaps* heaps, UINT64* count, UINT64* bytes) {
+// Also return [block bytes, allocated bytes] for each pool in this same pass.
+extern "C" void bogdy_d3d12ma_blocks(Heaps* heaps, UINT64* count, UINT64* bytes, UINT64 pools[5][2]) {
+    static_assert(sizeof(heaps->pools) / sizeof(heaps->pools[0]) == 5);
     *count = 0;
     *bytes = 0;
     for (D3D12MA::Pool* pool : heaps->pools) {
@@ -657,5 +660,8 @@ extern "C" void bogdy_d3d12ma_blocks(Heaps* heaps, UINT64* count, UINT64* bytes)
         pool->GetStatistics(&s);
         *count += s.BlockCount;
         *bytes += s.BlockBytes;
+        (*pools)[0] = s.BlockBytes;
+        (*pools)[1] = s.AllocationBytes;
+        ++pools;
     }
 }

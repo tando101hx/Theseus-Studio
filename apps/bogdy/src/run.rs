@@ -7,6 +7,21 @@ use crate::{Console, Unimplemented};
 #[path = "gi_ultra.rs"]
 mod gi_ultra;
 
+#[cfg(feature = "pgo-flush")]
+fn start_pgo_flusher() {
+    unsafe extern "C" {
+        fn __llvm_profile_write_file() -> i32;
+    }
+    let _ = std::thread::Builder::new().name("pgo-flush".into()).spawn(|| {
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(30));
+            // SAFETY: libclang_rt.profile is linked when built with -Cprofile-generate.
+            let rc = unsafe { __llvm_profile_write_file() };
+            tracing::info!(rc, "pgo: flushed llvm profile data");
+        }
+    });
+}
+
 pub fn run(
     exe: &Path,
     unimplemented: Unimplemented,
@@ -17,6 +32,8 @@ pub fn run(
     card_budget: Option<u64>,
     title_args: &[String],
 ) -> Result<()> {
+    #[cfg(feature = "pgo-flush")]
+    start_pgo_flusher();
     use std::sync::Arc;
     use bogdy_hle::{HleResolver, HostPolicy};
     use bogdy_loader::{BindReport, UnimplementedPolicy, WithTitleDlls};
@@ -45,7 +62,9 @@ pub fn run(
         }
     }
     let images = cfg.cache_subdir("images")?;
-    bogdy_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?);
+    let shaders = cfg.cache_subdir("shaders")?;
+    bogdy_hle::modules::d3d12x::use_shader_cache(shaders.clone());
+    crate::translate::install_startup_journal(shaders, crate::BUILD_ID);
     // Our replacement shaders, before the title starts.
     bogdy_hle::modules::d3d12x::shader_replace::open().map_err(anyhow::Error::msg)?;
     // DirectStorage's decoded results, beside the translations.
@@ -113,10 +132,6 @@ pub fn run(
         inner: &resolver,
         dlls: &dlls,
     };
-    // The title's Bink exports go through the intro skip
-    // (`VICTORY_SKIP_INTRO`, read when a video opens; they only forward
-    // while it is off).
-    let with_dlls = bogdy_hle::modules::bink::SkipIntro { inner: &with_dlls };
     let show = |name: &str, report: BindReport| {
         println!(
             "bound          {name}: {} hle, {} host, {} title, {} missing",
@@ -138,6 +153,7 @@ pub fn run(
         println!("not executing (pass --execute to start the title)");
         return Ok(());
     }
+    bogdy_gpu::dlss::nr::begin_run(temp.with_file_name("nr-session.lock"), crate::BUILD_ID);
     // Host device creation (including upscaler setup) can map driver caches
     // before the title has a chance to reserve its 32-bit graphics heap.
     bogdy_hle::modules::xmem::reserve_low4g_cushion();
@@ -175,25 +191,16 @@ pub fn run(
     {
         use bogdy_game::prompts::Style;
         use bogdy_hle::modules::gameinput::mnk::{self, PromptMode};
-        let env_style = std::env::var("BOGDY_PROMPTS")
-            .ok()
-            .map(|s| s.trim().to_ascii_lowercase());
         enum SelectedPrompts {
             Auto,
             Fixed(Style),
             Off,
         }
-        let selected = match env_style.as_deref() {
-            Some("0" | "off" | "xbox" | "none") => SelectedPrompts::Off,
-            Some("playstation" | "ps" | "dualsense") => SelectedPrompts::Fixed(Style::PlayStation),
-            Some("keys" | "keycaps" | "keyboard" | "kb") => SelectedPrompts::Fixed(Style::KeyCaps),
-            Some("auto") => SelectedPrompts::Auto,
-            _ => match mnk::prompt_mode() {
-                PromptMode::Auto => SelectedPrompts::Auto,
-                PromptMode::Keys => SelectedPrompts::Fixed(Style::KeyCaps),
-                PromptMode::PlayStation => SelectedPrompts::Fixed(Style::PlayStation),
-                PromptMode::Xbox => SelectedPrompts::Off,
-            },
+        let selected = match PromptMode::from_env().unwrap_or_else(mnk::prompt_mode) {
+            PromptMode::Auto => SelectedPrompts::Auto,
+            PromptMode::Keys => SelectedPrompts::Fixed(Style::KeyCaps),
+            PromptMode::PlayStation => SelectedPrompts::Fixed(Style::PlayStation),
+            PromptMode::Xbox => SelectedPrompts::Off,
         };
         if mnk::enabled() {
             bogdy_game::prompts::use_bound_keys(mnk::bound_keys());
@@ -251,7 +258,7 @@ pub fn run(
         }
     }
     // DualSense adaptive triggers, R2 notch, PS5 rumble curve, light bar and
-    // USB haptics (ported from upstream #1525/#1380/#1672): hooks into
+    // USB haptics (ported from bogdycity/bogdy #1525/#1380/#1672): hooks into
     // the title before it runs, and their release when `run` returns.
     bogdy_hle::modules::gameinput::install_dualsense_triggers();
     struct PadReleaseGuard;
@@ -264,7 +271,9 @@ pub fn run(
     // Which processors title threads run on, before anything starts one.
     bogdy_hle::modules::placement::start();
     // The settings file before the hooks that read it.
-    bogdy_hle::settings::load(bogdy_hle::runtime::title().settings_file());
+    let settings = bogdy_hle::runtime::title().settings_file();
+    let evidence = crate::evidence::begin(&settings, false)?;
+    bogdy_hle::settings::load(settings);
     bogdy_loader::report_crashes();
     if std::env::var_os("BOGDY_PARACHUTE_GUARD").is_some_and(|value| value == "1") {
         if bogdy_loader::enable_parachute_guard(&hash, image.base()) {
@@ -298,10 +307,6 @@ pub fn run(
     crate::hooks::streamed_final(&hash, image.base());
     bogdy_hle::mouselook::install_for(&hash, image.base());
     bogdy_hle::vehicle::install_for(&hash, image.base());
-    // Waking the title's job workers at its main thread's task-graph joins
-    // (`BOGDY_JOIN_WAKE`, opt-in, default off).
-    // SAFETY: the mapped title image; no title thread runs yet.
-    unsafe { bogdy_hle::joinwake::install(&hash, image.base()) };
     bogdy_hle::native_actions::install_for(&hash, image.base());
     crate::hooks::render_phases(&hash, image.base());
     crate::hooks::render_phases_create(&hash, image.base());
@@ -314,6 +319,10 @@ pub fn run(
     // textures, including the first water readback. Stop before spawn_main
     // with the original initialization error instead of aborting there.
     bogdy_gpu::require_gameplay_device().map_err(anyhow::Error::msg)?;
+    if let Some(launch) = evidence {
+        launch.device_ready()?;
+    }
+    crate::translate::activate_startup_journal(temp.with_file_name("crashes.log"))?;
     apply_denoiser_patches(&hash, image.base(), rr_at_start);
     crate::hooks::view_pool_free(&hash, image.base());
     crate::hooks::stream_band_choice(&hash, image.base());
@@ -323,13 +332,11 @@ pub fn run(
     crate::hooks::population(&hash, image.base());
     crate::hooks::aim_vignette(&hash, image.base());
     crate::hooks::rain_height_range(&hash, image.base());
+    crate::hooks::install_instance_list_guard(&hash, image.base(), image.info().size_of_image as usize);
     crate::record_room::install(&hash, image.base());
     crate::weather::install(&hash, image.base());
-    // VIctory Bogdy V2.2: `BOGDY_NO_SPEED_DROP=1`: the title keeps rising texture bands at speed (off by default).
-    // SAFETY: the mapped title image; the hold only writes one f32 global of it.
-    unsafe { bogdy_hle::speeddrop::install(&hash, image.base()) };
+    crate::rain::install(&hash, image.base(), image.info().size_of_image as usize, crate::weather::installed());
     crate::copyback::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
-    #[cfg(feature = "diagnostics")]
     crate::hooks::mip_counts(&hash, image.base());
     #[cfg(feature = "diagnostics")]
     crate::hooks::speech(&hash, image.base());
@@ -347,13 +354,17 @@ pub fn run(
         late.load(file, show).map_err(|e| format!("{e:#}"))
     }));
     // SAFETY: imports are bound; from here on we run title code.
-    let main = unsafe { Arc::new(image).spawn_main(dlls, bogdy_hle::modules::placement::main_title_thread)? };
+    let main = unsafe { Arc::new(image).spawn_main(dlls, bogdy_hle::modules::placement::title_thread)? };
     let code = main
         .join()
         .map_err(|_| anyhow::anyhow!("title main thread panicked"))??;
     // A direct entry-point return bypasses the CRT exit hook. Drain before
     // the loader's atexit handler ends the other threads.
     bogdy_hle::modules::lifecycle::drain_saves();
+    bogdy_gpu::dlss::nr::clean_exit(code);
+    if code == 0 {
+        crate::evidence::end();
+    }
     println!("title exited with {code}");
     Ok(())
 }
@@ -567,8 +578,6 @@ impl LateDlls {
                     inner: &old,
                     dlls: &new,
                 };
-                // As at startup: Bink imports of DLLs loaded later too.
-                let resolver = bogdy_hle::modules::bink::SkipIntro { inner: &resolver };
                 for (name, dll) in &new {
                     println!(
                         "title dll      {name} at {:#x} (loaded by the title)",

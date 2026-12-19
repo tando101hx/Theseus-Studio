@@ -4,10 +4,9 @@
 //! the user's cache directory (outside the repository).
 
 mod agility;
-// VIctory Bogdy: the handshake with Bogdy Menu (F2).
-mod menu_exports;
 mod census;
 mod copyback;
+mod evidence;
 mod first_person_fov;
 mod heap_events;
 mod hooks;
@@ -15,10 +14,12 @@ mod inspect;
 mod mips;
 mod mods;
 mod pieces;
+mod rain;
 mod record_room;
 mod run;
 mod shader;
 mod subrender;
+mod shader_manifest;
 mod translate;
 mod weather;
 
@@ -40,9 +41,10 @@ static HEAP: mimalloc::MiMalloc = mimalloc::MiMalloc;
 #[global_allocator]
 static HEAP: bogdy_gpu::Counting<mimalloc::MiMalloc> = bogdy_gpu::Counting(mimalloc::MiMalloc);
 
-/// mimalloc commit tuning (ported code: see NOTICE.md): purge freed pages
-/// after 200 ms instead of v3's 1000 ms and commit page memory on demand,
-/// for a lower commit charge on low-spec machines. Enum ids of `mi_option_e` in the mimalloc v3 the
+/// mimalloc commit tuning, from DarlingLucia `03ad2d8` (on the MiniXS
+/// v2.1 base): purge freed pages after 200 ms instead of v3's 1000 ms and
+/// commit page memory on demand, part of the lower commit charge of
+/// DarlingLucia's v2.1.1 low-spec preset. Enum ids of `mi_option_e` in the mimalloc v3 the
 /// `mimalloc` 0.1.52 / `libmimalloc-sys` 0.1.49 crates build (their default;
 /// no `v2` feature here), checked against `c_src/mimalloc/v3/include/mimalloc.h`:
 /// `mi_option_purge_delay` = 15, `mi_option_page_commit_on_demand` = 40.
@@ -60,7 +62,7 @@ unsafe extern "C" {
     fn mi_option_set_default(option: i32, value: std::ffi::c_long);
 }
 
-/// Sets mimalloc's defaults (the tuning above). Defaults
+/// Sets mimalloc's defaults (DarlingLucia / MiniXS tuning above). Defaults
 /// only: a `MIMALLOC_PURGE_DELAY` / `MIMALLOC_PAGE_COMMIT_ON_DEMAND`
 /// environment variable marks its option initialised and still wins.
 #[cfg(windows)]
@@ -81,7 +83,7 @@ static BUILD_ID: &str = concat!("BOGDY-BUILD-ID:", env!("BOGDY_BUILD_ID"), ";");
 #[command(
     name = "bogdy",
     version,
-    about = "Theseus (based on VIctory Bogdy) — Run an Xbox Series title natively on Windows"
+    about = "BOGDY - Run an Xbox Series title natively on Windows"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -164,6 +166,15 @@ enum Command {
     /// translator and report what it cannot handle yet.
     Translate {
         paths: Vec<PathBuf>,
+        /// Measure original translations without loading replacements or a device.
+        #[arg(long, requires = "profile", conflicts_with_all = ["pipelines", "list"])]
+        digests: Option<PathBuf>,
+        #[arg(long, requires = "digests", conflicts_with_all = ["pipelines", "list"])]
+        profile: Option<String>,
+        #[arg(long, hide = true, requires = "digests")]
+        promoted_only: bool,
+        #[arg(long, hide = true, requires = "digests")]
+        reverse: bool,
         /// Check emitted DXIL with dxil.dll's validator (`BOGDY_DXIL`,
         /// else the newest Windows SDK's).
         #[arg(long)]
@@ -179,17 +190,38 @@ enum Command {
         #[arg(long)]
         jobs: Option<usize>,
     },
-    /// VIctory Bogdy launcher contract (scripts/PREPARE_AMD.ps1): the same as
-    /// `prepare-shaders --pipelines` for the title in `BOGDY_GAME_DIR`.
-    Prepare {
-        /// Worker threads for shader translation (the launcher's prepare_jobs row).
+    /// Generate and check all release translation profiles in isolated workers.
+    ShaderManifest {
+        paths: Vec<PathBuf>,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        check: bool,
         #[arg(long)]
         jobs: Option<usize>,
+        /// Reuse successful DXIL checks across runs in a trusted local file
+        /// (defaults to BOGDY_DXIL_VALIDATE_CACHE, otherwise this run only).
+        #[arg(long, value_name = "PATH", conflicts_with = "worker")]
+        validation_cache: Option<PathBuf>,
+        #[arg(long, hide = true)]
+        worker: Option<String>,
+        #[arg(long, hide = true, requires = "worker")]
+        validated_cache: Option<PathBuf>,
+    },
+    /// Verify the embedded translation manifest and optionally compare a prior set.
+    ShaderKey {
+        #[arg(long)]
+        diff: Option<PathBuf>,
+        #[arg(long, requires = "diff")]
+        require_equal: bool,
     },
     /// Pre-warm the gameplay disk shader cache (`BOGDY_CACHE_DIR/shaders`)
     /// using the exact same host device limits and cache key as `bogdy run`.
     PrepareShaders {
         paths: Vec<PathBuf>,
+        /// Match the console selected for gameplay.
+        #[arg(long, value_enum, default_value_t = Console::SeriesX)]
+        console: Console,
         /// Also warm host D3D12 pipelines for each translated shader (alias for full).
         #[arg(long, conflicts_with = "prepare_mode")]
         pipelines: bool,
@@ -198,6 +230,13 @@ enum Command {
         prepare_mode: Option<translate::PrepareMode>,
         /// Worker threads. Pipeline checks default to 3/4 of logical CPUs,
         /// capped at 24 (8 on AMD). Low memory can reduce concurrency.
+        #[arg(long)]
+        jobs: Option<usize>,
+    },
+    /// VIctory Bogdy launcher contract (scripts/PREPARE_AMD.ps1): the same as
+    /// `prepare-shaders --pipelines` for the title in `BOGDY_GAME_DIR`.
+    Prepare {
+        /// Worker threads for shader translation (the launcher's prepare_jobs row).
         #[arg(long)]
         jobs: Option<usize>,
     },
@@ -235,9 +274,9 @@ enum Command {
     /// Show the paths the environment gives (`BOGDY_GAME_DIR`,
     /// `BOGDY_CACHE_DIR`, `BOGDY_DATA_DIR`) and check them.
     Config,
-    /// Put NVIDIA's shader heap setting into this program's driver profile
-    /// (`bogdy-gpu` `nvprofile.rs`). Exit code 0 set, 1 failed, 2 needs
-    /// administrator rights, 3 nothing to do here.
+    /// Configure the NVIDIA shader heap for BOGDY.
+    /// Returns 0 on success, 1 on failure, 2 if administrator rights are
+    /// required, or 3 if no NVIDIA driver settings are available.
     // VILauncher reports the hyphenated spelling (#668).
     #[command(visible_alias = "nv-profile")]
     Nvprofile,
@@ -258,7 +297,15 @@ enum Console {
 fn main() -> Result<()> {
     #[cfg(windows)]
     tune_allocator();
+    bogdy_gpu::overlay::set_version(env!("CARGO_PKG_VERSION"));
     bogdy_core::logging::init();
+    struct LogFlushGuard;
+    impl Drop for LogFlushGuard {
+        fn drop(&mut self) {
+            bogdy_core::logging::flush();
+        }
+    }
+    let _log_flush = LogFlushGuard;
     // The baseline launcher inspects this marker before starting a v3 binary
     // on older CPUs. Leave custom builds targeting a lower baseline alone.
     #[cfg(all(
@@ -276,11 +323,18 @@ fn main() -> Result<()> {
     ))]
     std::hint::black_box("BOGDY-CPU:x86-64-v3;");
     // Logs the whole marker so link-time optimisation cannot drop its text.
-    tracing::info!(build = std::hint::black_box(BUILD_ID), "bogdy build");
+    tracing::info!(
+        version = env!("CARGO_PKG_VERSION"),
+        build = std::hint::black_box(BUILD_ID),
+        "bogdy build"
+    );
     bogdy_tracy::thread_name("bogdy-main");
     bogdy_tracy::wait_for_profiler();
-    let cli = Cli::parse();
-    let result = match cli.command {
+    let cli = Cli::try_parse().unwrap_or_else(|error| {
+        bogdy_core::logging::flush();
+        error.exit()
+    });
+    match cli.command {
         #[cfg(feature = "replay")]
         Command::ReplayTables { capture, out, iterations, workers } => {
             bogdy_gpu::tablefill::replay::run(&capture, &out, iterations, workers)
@@ -309,11 +363,27 @@ fn main() -> Result<()> {
         } => shader::run(paths, verbose || disasm, disasm),
         Command::Translate {
             paths,
+            digests,
+            profile,
+            promoted_only,
+            reverse,
             validate,
             pipelines,
             list,
             jobs,
         } => {
+            if let (Some(out), Some(profile)) = (digests, profile) {
+                let options = translate::digests::CollectOptions {
+                    validated_cache: None,
+                    validate,
+                    jobs: jobs.unwrap_or_else(|| {
+                        std::thread::available_parallelism().map_or(4, usize::from)
+                    }),
+                    promoted_only,
+                    reverse,
+                };
+                return translate::digests::run(paths, &out, &profile, options);
+            }
             // `BOGDY_VIEW_LIMIT=<null slot>`: translate as on a host whose view heap is capped
             // there, with the end of the title's slots that follows from it.
             if let Some(n) = std::env::var("BOGDY_VIEW_LIMIT").ok().and_then(|v| v.parse().ok()) {
@@ -324,9 +394,29 @@ fn main() -> Result<()> {
             }
             translate::run(paths, validate, pipelines, list, jobs)
         }
-        Command::Prepare { jobs } => prepare(jobs),
+        Command::ShaderManifest { paths, out, check, jobs, validation_cache, worker, validated_cache } => {
+            if let Some(profile) = worker {
+                anyhow::ensure!(check, "worker requires --check");
+                return shader_manifest::check_profile(
+                    &paths,
+                    &profile,
+                    jobs.unwrap_or(2),
+                    &out,
+                    validated_cache.as_deref(),
+                )
+                .map(|_| ());
+            }
+            let validation_cache = validation_cache.or_else(|| {
+                std::env::var_os("BOGDY_DXIL_VALIDATE_CACHE")
+                    .filter(|path| !path.is_empty())
+                    .map(PathBuf::from)
+            });
+            shader_manifest::run(paths, out, check, jobs, validation_cache)
+        }
+        Command::ShaderKey { diff, require_equal } => shader_manifest::key(diff, require_equal),
         Command::PrepareShaders {
             paths,
+            console,
             pipelines,
             prepare_mode,
             jobs,
@@ -335,7 +425,20 @@ fn main() -> Result<()> {
             // Include the faulting module in the launcher's current-run diagnostics.
             bogdy_loader::report_unhandled_crashes();
             let mode = prepare_mode.unwrap_or(if pipelines { PrepareMode::Full } else { PrepareMode::Fast });
+            if matches!(console, Console::SeriesS) {
+                bogdy_gpu::console::set(bogdy_gpu::console::Console::SeriesS);
+            }
             translate::prepare_shaders(paths, mode, jobs)
+        }
+        Command::Prepare { jobs } => {
+            use translate::PrepareMode;
+            let mode = match std::env::var("BOGDY_PREPARE_MODE").ok().as_deref().map(str::trim) {
+                Some(m) if m.eq_ignore_ascii_case("fast") => PrepareMode::Fast,
+                Some(m) if m.eq_ignore_ascii_case("balanced") => PrepareMode::Balanced,
+                _ => PrepareMode::Full,
+            };
+            bogdy_loader::report_unhandled_crashes();
+            translate::prepare_shaders(Vec::new(), mode, jobs)
         }
         Command::Run {
             exe,
@@ -347,7 +450,7 @@ fn main() -> Result<()> {
             card_budget,
             title_args,
         } => {
-            // Mods load before the title is mapped and started, as upstream's do.
+            // Mods load before the title is mapped and started, as LarpCity's do.
             if execute {
                 mods::start_ultrawide(exe.parent());
                 mods::load_mods();
@@ -355,10 +458,12 @@ fn main() -> Result<()> {
             run::run(&exe, unimplemented, strict, execute, console, stream_budget, card_budget, &title_args)
         }
         Command::Config => show_config(),
-        Command::Nvprofile => std::process::exit(bogdy_hle::nvprofile::command()),
-    };
-    bogdy_core::logging::flush(bogdy_core::logging::FLUSH_LIMIT);
-    result
+        Command::Nvprofile => {
+            let status = bogdy_hle::nvprofile::command();
+            bogdy_core::logging::flush();
+            std::process::exit(status)
+        }
+    }
 }
 
 fn show_config() -> Result<()> {
@@ -389,45 +494,41 @@ pub(crate) fn default_paths(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
     Ok(game.into_iter().collect())
 }
 
-/// VIctory Bogdy: `bogdy prepare` (scripts/PREPARE_AMD.ps1): every shader of
-/// the title translated with a pipeline each (upstream's `prepare-shaders
-/// --pipelines`), then every pipeline the list of earlier runs names
-/// (`<cache>/pipelines/created-pipelines.bin`, as in V2.1).
-fn prepare(jobs: Option<usize>) -> Result<()> {
-    // Full by default; BOGDY_PREPARE_MODE=balanced|fast picks the lighter modes.
-    let mode = match std::env::var("BOGDY_PREPARE_MODE").ok().as_deref().map(str::trim) {
-        Some(m) if m.eq_ignore_ascii_case("fast") => translate::PrepareMode::Fast,
-        Some(m) if m.eq_ignore_ascii_case("balanced") => translate::PrepareMode::Balanced,
-        _ => translate::PrepareMode::Full,
-    };
-    translate::prepare_shaders(Vec::new(), mode, jobs)?;
-    let done = bogdy_hle::modules::d3d12x::prepare_offline(|made, of| println!("prepare      {made} / {of} made"))
-        .map_err(anyhow::Error::msg)?;
-    println!(
-        "prepared     {} listed, {} pipelines queued in {:.0} s: {} compiled, {} from their blob, {} with their blob \
-         on disk already; translations {} made, {} from the cache",
-        done.listed,
-        done.queued,
-        done.seconds,
-        done.compiled,
-        done.loaded,
-        done.passed_over,
-        done.translated,
-        done.translations_cached
-    );
-    if done.warmed_up > 0 {
-        println!(
-            "warm-up      {} pipelines created again from their blob in {:.0} s (BOGDY_PREPARE_WARMUP=0 skips it)",
-            done.warmed_up, done.warmup_seconds
-        );
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use clap::error::ErrorKind;
+
+    #[test]
+    fn digest_flags_are_paired() {
+        for args in [
+            vec!["bogdy", "translate", "--profile", "amd"],
+            vec!["bogdy", "translate", "--promoted-only"],
+            vec!["bogdy", "translate", "--reverse"],
+            vec!["bogdy", "translate", "--digests", "out"],
+            vec!["bogdy", "translate", "--digests", "out", "--profile", "amd", "--list"],
+            vec!["bogdy", "translate", "--digests", "out", "--profile", "amd", "--pipelines"],
+            vec!["bogdy", "shader-key", "--require-equal"],
+        ] {
+            assert!(Cli::try_parse_from(args).is_err());
+        }
+        let args = ["bogdy", "translate", "--digests", "out", "--profile", "amd"];
+        assert!(matches!(Cli::try_parse_from(args).unwrap().command, Command::Translate {
+            promoted_only: false, reverse: false, ..
+        }));
+        let child = Cli::try_parse_from(args.into_iter().chain(["--promoted-only", "--reverse"])).unwrap();
+        assert!(matches!(child.command, Command::Translate {
+            promoted_only: true, reverse: true, validate: false, ..
+        }));
+    }
+
+    #[test]
+    fn legacy_translate_dispatch_is_unchanged() {
+        let cli = Cli::try_parse_from(["bogdy", "translate", "--list", "--pipelines"]).unwrap();
+        assert!(matches!(cli.command, Command::Translate {
+            digests: None, profile: None, list: true, pipelines: true, ..
+        }));
+    }
 
     #[test]
     fn nvprofile_answers_to_nv_profile_too() {
@@ -436,6 +537,7 @@ mod tests {
             assert!(matches!(cli.command, Command::Nvprofile), "{name}");
             let help = Cli::try_parse_from(["bogdy", name, "--help"]).err().expect("subcommand help");
             assert_eq!(help.kind(), ErrorKind::DisplayHelp, "{name}");
+            assert!(help.to_string().contains("BOGDY"), "{help}");
         }
         assert!(Cli::try_parse_from(["bogdy", "nv_profile"]).is_err());
     }

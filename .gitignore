@@ -16,3 +16,4 @@ cache/
 *.log
 .fuse_hidden*
 __pycache__/
+target-amd-gnu/

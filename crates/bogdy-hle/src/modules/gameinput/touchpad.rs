@@ -1,12 +1,6 @@
 //! Capacitive touchpad decoding and gesture handling for PlayStation pads
 //! (DualSense / DualSense Edge over USB `0x01` and Bluetooth `0x31`, and
-//! DualShock 4 over USB `0x01` and Bluetooth `0x11`). Ported from
-//! bogdy-community's `touchpad.rs`.
-//!
-//! Two feeds drive the same [`TouchpadTracker`]: the HID reader
-//! (`super::playstation`, the pads when SDL does not run) decodes the raw
-//! reports with [`parse_report`]; SDL's thread (`super::sdl`, the pads when
-//! `SDL3.dll` runs) reads SDL's touchpad fingers into [`sdl_packets`].
+//! DualShock 4 over USB `0x01` and Bluetooth `0x11`).
 //!
 //! Report layouts follow Linux's `drivers/hid/hid-playstation.c`:
 //! - DualSense USB `0x01`: 2 touch points at bytes `33..41` (`1920 x 1080`).
@@ -17,8 +11,7 @@
 //! Configured by `BOGDY_DS_TOUCHPAD`:
 //! - `0` / `off`: disable capacitive touchpad features (physical click stays `VIEW`).
 //! - `map`: world-map 1-finger pan and 2-finger pinch-zoom only.
-//! - `auto` (default) / `on` / `1`: world-map pan/pinch-zoom plus gameplay 4-direction D-pad swipes,
-//!   while a PlayStation pad is connected (an Xbox pad has no touchpad: nothing to read).
+//! - `on` / `1` / `auto` (default): world-map pan/pinch-zoom plus gameplay 4-direction D-pad swipes.
 //! - `split`: everything in `on`, plus clicking the right half of the touchpad sends `MENU` while
 //!   clicking the left half (or clicking without touch) sends `VIEW`.
 
@@ -26,7 +19,7 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use super::playstation::Sony;
-use super::{DOWN, LEFT, MENU, RIGHT, UP, VIEW};
+use super::{DOWN, LEFT, RIGHT, UP};
 
 /// Touchpad surface dimensions in raw HID counts (`hid-playstation.c`).
 pub(super) const DS_WIDTH: u16 = 1920;
@@ -207,11 +200,7 @@ pub(super) fn parse_report(pad: Sony, report: &[u8], bluetooth: bool) -> TouchPa
                     let off = 34 + i * 9;
                     if off + 9 <= report.len() {
                         // Byte `off` is the DS4 touch packet timestamp; points follow at +1..+9.
-                        out.push(decode_pair(
-                            &report[off + 1..off + 9],
-                            DS4_WIDTH,
-                            DS4_HEIGHT,
-                        ));
+                        out.push(decode_pair(&report[off + 1..off + 9], DS4_WIDTH, DS4_HEIGHT));
                     }
                 }
             }
@@ -228,147 +217,13 @@ pub(super) fn parse_report(pad: Sony, report: &[u8], bluetooth: bool) -> TouchPa
                 for i in 0..count {
                     let off = 36 + i * 9;
                     if off + 9 <= report.len() {
-                        out.push(decode_pair(
-                            &report[off + 1..off + 9],
-                            DS4_WIDTH,
-                            DS4_HEIGHT,
-                        ));
+                        out.push(decode_pair(&report[off + 1..off + 9], DS4_WIDTH, DS4_HEIGHT));
                     }
                 }
             }
         }
         _ => {}
     }
-    out
-}
-
-/// A DualSense's Create as on the PS5, where it belongs to the console and
-/// does nothing in the game (after Chris346logo/dualsense-ps5-parity): both
-/// it and the touchpad click arrive as View, so View is taken back while
-/// only Create is held. The touchpad click (the map) is left as it is.
-/// `BOGDY_DS_CREATE=view` keeps Create as View.
-pub(super) fn create_as_on_ps5(buttons: u32, create_held: bool, click_held: bool) -> u32 {
-    static AS_VIEW: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
-        std::env::var("BOGDY_DS_CREATE").is_ok_and(|v| v.trim().eq_ignore_ascii_case("view"))
-    });
-    if create_held && !click_held && !*AS_VIEW { buttons & !VIEW } else { buttons }
-}
-
-/// `buttons` with the touchpad's click as Options (`MENU`) instead of View,
-/// for a split click on the right half. View stays when Create is held too.
-pub(super) fn split_click(buttons: u32, create_held: bool) -> u32 {
-    let buttons = if create_held {
-        buttons
-    } else {
-        buttons & !VIEW
-    };
-    buttons | MENU
-}
-
-/// One pad's touchpad, for either feed: the gestures, and the d-pad pulse a
-/// swipe holds for [`PULSE_DURATION`].
-#[derive(Debug, Default)]
-pub(super) struct Touch {
-    tracker: TouchpadTracker,
-    /// The d-pad bits a swipe pressed, and until when.
-    pulse: Option<(u32, Instant)>,
-}
-
-impl Touch {
-    /// Forgets the gestures under way (the pad went silent or away).
-    pub(super) fn reset(&mut self) {
-        self.tracker.reset();
-        self.pulse = None;
-    }
-
-    /// One sample of the pad: runs the gestures on `packets` and returns
-    /// `buttons` (the pad's own, the touchpad's click as View) as the title
-    /// gets them: the split click, and a swipe's d-pad pulse while it lasts.
-    /// The map's pan and zoom go to `crate::mapmouse`.
-    pub(super) fn apply(
-        &mut self,
-        mode: TouchpadMode,
-        packets: &TouchPackets,
-        click_held: bool,
-        create_held: bool,
-        buttons: u32,
-        now: Instant,
-    ) -> u32 {
-        if mode == TouchpadMode::Off {
-            return buttons;
-        }
-        let out = self.tracker.update(
-            mode,
-            packets,
-            click_held,
-            crate::mouselook::map_active(),
-            super::f10_open(),
-            now,
-        );
-        if out.map_pan != [0.0, 0.0] || out.map_zoom != 0 {
-            super::menumouse::pad_map_move(out.map_pan, out.map_zoom);
-        }
-        if out.clear_pulse {
-            self.pulse = None;
-        }
-        if out.pulse_buttons != 0 {
-            self.pulse = Some((out.pulse_buttons, now + PULSE_DURATION));
-        }
-        self.buttons(out.click_as_menu, create_held, buttons, now)
-    }
-
-    fn buttons(
-        &mut self,
-        click_as_menu: bool,
-        create_held: bool,
-        buttons: u32,
-        now: Instant,
-    ) -> u32 {
-        let mut buttons = if click_as_menu {
-            split_click(buttons, create_held)
-        } else {
-            buttons
-        };
-        match self.pulse {
-            Some((pulse, until)) if now < until => buttons |= pulse,
-            Some(_) => self.pulse = None,
-            None => {}
-        }
-        buttons
-    }
-}
-
-/// One touch frame from SDL's touchpad fingers (`SDL_GetGamepadTouchpadFinger`):
-/// up to two fingers as `(finger index, x, y)`, x and y from 0 to 1 across the
-/// pad (y down), scaled onto the raw HID surface so the thresholds above hold.
-/// SDL names a finger by its index, which stays the same while it is down: it
-/// stands in for the HID contact id.
-pub(super) fn sdl_packets(dualshock4: bool, fingers: [Option<(u8, f32, f32)>; 2]) -> TouchPackets {
-    let (width, height) = if dualshock4 {
-        (DS4_WIDTH, DS4_HEIGHT)
-    } else {
-        (DS_WIDTH, DS_HEIGHT)
-    };
-    let scale = |v: f32, size: u16| {
-        let top = f32::from(size.saturating_sub(1));
-        if v.is_finite() {
-            (v.clamp(0.0, 1.0) * top).round() as u16
-        } else {
-            0
-        }
-    };
-    let mut out = TouchPackets::default();
-    out.push(TouchFrame {
-        width,
-        height,
-        points: fingers.map(|finger| {
-            finger.map(|(id, x, y)| TouchPoint {
-                id,
-                x: scale(x, width),
-                y: scale(y, height),
-            })
-        }),
-    });
     out
 }
 
@@ -437,7 +292,6 @@ pub(super) struct TouchpadTracker {
 }
 
 impl TouchpadTracker {
-    #[cfg(test)]
     pub(super) fn new() -> Self {
         Self::default()
     }
@@ -739,44 +593,19 @@ mod tests {
         assert_eq!(packets.as_slice().len(), 1);
         let f = packets.as_slice()[0];
         assert_eq!((f.width, f.height), (DS_WIDTH, DS_HEIGHT));
-        assert_eq!(
-            f.points[0],
-            Some(TouchPoint {
-                id: 7,
-                x: 1234,
-                y: 567
-            })
-        );
-        assert_eq!(
-            f.points[1],
-            Some(TouchPoint {
-                id: 8,
-                x: 1919,
-                y: 1079
-            })
-        );
+        assert_eq!(f.points[0], Some(TouchPoint { id: 7, x: 1234, y: 567 }));
+        assert_eq!(f.points[1], Some(TouchPoint { id: 8, x: 1919, y: 1079 }));
 
         let bt = ds_bt_report(Some((3, 500, 200)), None);
         let packets_bt = parse_report(Sony::DualSense, &bt, true);
         assert_eq!(packets_bt.as_slice().len(), 1);
         assert_eq!(
             packets_bt.as_slice()[0].points,
-            [
-                Some(TouchPoint {
-                    id: 3,
-                    x: 500,
-                    y: 200
-                }),
-                None
-            ]
+            [Some(TouchPoint { id: 3, x: 500, y: 200 }), None]
         );
 
         // DualSense Bluetooth short 0x01 report carries no touch data.
-        assert!(
-            parse_report(Sony::DualSense, &[0x01; 10], true)
-                .as_slice()
-                .is_empty()
-        );
+        assert!(parse_report(Sony::DualSense, &[0x01; 10], true).as_slice().is_empty());
     }
 
     #[test]
@@ -791,30 +620,9 @@ mod tests {
 
         let packets = parse_report(Sony::DualShock4, &usb, false);
         assert_eq!(packets.as_slice().len(), 2);
-        assert_eq!(
-            packets.as_slice()[0].points[0],
-            Some(TouchPoint {
-                id: 1,
-                x: 100,
-                y: 200
-            })
-        );
-        assert_eq!(
-            packets.as_slice()[1].points[0],
-            Some(TouchPoint {
-                id: 1,
-                x: 400,
-                y: 300
-            })
-        );
-        assert_eq!(
-            packets.as_slice()[1].points[1],
-            Some(TouchPoint {
-                id: 2,
-                x: 1600,
-                y: 942
-            })
-        );
+        assert_eq!(packets.as_slice()[0].points[0], Some(TouchPoint { id: 1, x: 100, y: 200 }));
+        assert_eq!(packets.as_slice()[1].points[0], Some(TouchPoint { id: 1, x: 400, y: 300 }));
+        assert_eq!(packets.as_slice()[1].points[1], Some(TouchPoint { id: 2, x: 1600, y: 942 }));
 
         let mut bt = [0u8; 78];
         bt[0] = 0x11;
@@ -823,14 +631,7 @@ mod tests {
         bt[41..45].copy_from_slice(&encode_point(false, 0, 0, 0));
         let packets_bt = parse_report(Sony::DualShock4, &bt, true);
         assert_eq!(packets_bt.as_slice().len(), 1);
-        assert_eq!(
-            packets_bt.as_slice()[0].points[0],
-            Some(TouchPoint {
-                id: 5,
-                x: 1919,
-                y: 942
-            })
-        );
+        assert_eq!(packets_bt.as_slice()[0].points[0], Some(TouchPoint { id: 5, x: 1919, y: 942 }));
 
         // Full DS4 reports with count == 0 emit an explicit empty frame so cached
         // touch state resets; short 10-byte BT 0x01 reports still emit nothing.
@@ -852,11 +653,7 @@ mod tests {
                 points: [None, None],
             }]
         );
-        assert!(
-            parse_report(Sony::DualShock4, &[0x01; 10], true)
-                .as_slice()
-                .is_empty()
-        );
+        assert!(parse_report(Sony::DualShock4, &[0x01; 10], true).as_slice().is_empty());
     }
 
     #[test]
@@ -969,76 +766,39 @@ mod tests {
         // Small accidental brush (10% width) does not trigger.
         assert_eq!(step(&mut tracker, Some((1, 200, 500)), t0).pulse_buttons, 0);
         assert_eq!(
-            step(
-                &mut tracker,
-                Some((1, 390, 510)),
-                t0 + Duration::from_millis(50)
-            )
-            .pulse_buttons,
+            step(&mut tracker, Some((1, 390, 510)), t0 + Duration::from_millis(50)).pulse_buttons,
             0
         );
         // Lift.
-        assert_eq!(
-            step(&mut tracker, None, t0 + Duration::from_millis(60)).pulse_buttons,
-            0
-        );
+        assert_eq!(step(&mut tracker, None, t0 + Duration::from_millis(60)).pulse_buttons, 0);
 
         // Crisp swipe right triggers RIGHT once, then stays consumed until finger lifts.
         let t1 = t0 + Duration::from_millis(100);
         assert_eq!(step(&mut tracker, Some((2, 300, 500)), t1).pulse_buttons, 0);
         assert_eq!(
-            step(
-                &mut tracker,
-                Some((2, 950, 520)),
-                t1 + Duration::from_millis(60)
-            )
-            .pulse_buttons,
+            step(&mut tracker, Some((2, 950, 520)), t1 + Duration::from_millis(60)).pulse_buttons,
             RIGHT
         );
         assert_eq!(
-            step(
-                &mut tracker,
-                Some((2, 1600, 520)),
-                t1 + Duration::from_millis(100)
-            )
-            .pulse_buttons,
+            step(&mut tracker, Some((2, 1600, 520)), t1 + Duration::from_millis(100)).pulse_buttons,
             0
         );
-        assert_eq!(
-            step(&mut tracker, None, t1 + Duration::from_millis(120)).pulse_buttons,
-            0
-        );
+        assert_eq!(step(&mut tracker, None, t1 + Duration::from_millis(120)).pulse_buttons, 0);
 
         // Crisp swipe up after cooldown (Y decreases toward top edge -> UP).
         let t2 = t1 + Duration::from_millis(400);
         assert_eq!(step(&mut tracker, Some((3, 960, 800)), t2).pulse_buttons, 0);
         assert_eq!(
-            step(
-                &mut tracker,
-                Some((3, 970, 350)),
-                t2 + Duration::from_millis(70)
-            )
-            .pulse_buttons,
+            step(&mut tracker, Some((3, 970, 350)), t2 + Duration::from_millis(70)).pulse_buttons,
             UP
         );
-        assert_eq!(
-            step(&mut tracker, None, t2 + Duration::from_millis(90)).pulse_buttons,
-            0
-        );
+        assert_eq!(step(&mut tracker, None, t2 + Duration::from_millis(90)).pulse_buttons, 0);
 
         // Slow drag exceeding SWIPE_MAX_DURATION is rejected.
         let t3 = t2 + Duration::from_millis(400);
+        assert_eq!(step(&mut tracker, Some((4, 1500, 500)), t3).pulse_buttons, 0);
         assert_eq!(
-            step(&mut tracker, Some((4, 1500, 500)), t3).pulse_buttons,
-            0
-        );
-        assert_eq!(
-            step(
-                &mut tracker,
-                Some((4, 400, 500)),
-                t3 + Duration::from_millis(600)
-            )
-            .pulse_buttons,
+            step(&mut tracker, Some((4, 400, 500)), t3 + Duration::from_millis(600)).pulse_buttons,
             0
         );
     }
@@ -1053,19 +813,11 @@ mod tests {
         tracker.update(TouchpadMode::MapOnly, &empty, false, true, false, t0);
 
         // 1-finger pan past deadzone emits normalized pan delta.
-        let p_start = parse_report(
-            Sony::DualSense,
-            &ds_usb_report(Some((1, 500, 500)), None),
-            false,
-        );
+        let p_start = parse_report(Sony::DualSense, &ds_usb_report(Some((1, 500, 500)), None), false);
         let out0 = tracker.update(TouchpadMode::MapOnly, &p_start, false, true, false, t0);
         assert_eq!(out0.map_pan, [0.0, 0.0]);
 
-        let p_move = parse_report(
-            Sony::DualSense,
-            &ds_usb_report(Some((1, 884, 608)), None),
-            false,
-        );
+        let p_move = parse_report(Sony::DualSense, &ds_usb_report(Some((1, 884, 608)), None), false);
         let out1 = tracker.update(TouchpadMode::MapOnly, &p_move, false, true, false, t0);
         assert!(out1.map_pan[0] > 0.19 && out1.map_pan[0] < 0.21);
         assert!(out1.map_pan[1] > 0.09 && out1.map_pan[1] < 0.11);
@@ -1077,12 +829,7 @@ mod tests {
             &ds_usb_report(Some((1, 800, 540)), Some((2, 1120, 540))),
             false,
         );
-        assert_eq!(
-            tracker
-                .update(TouchpadMode::MapOnly, &pinch0, false, true, false, t0)
-                .map_zoom,
-            0
-        );
+        assert_eq!(tracker.update(TouchpadMode::MapOnly, &pinch0, false, true, false, t0).map_zoom, 0);
 
         let spread = parse_report(
             Sony::DualSense,
@@ -1090,11 +837,7 @@ mod tests {
             false,
         );
         let out_in = tracker.update(TouchpadMode::MapOnly, &spread, false, true, false, t0);
-        assert!(
-            out_in.map_zoom > 300,
-            "spread should zoom in, got {}",
-            out_in.map_zoom
-        );
+        assert!(out_in.map_zoom > 300, "spread should zoom in, got {}", out_in.map_zoom);
 
         let close = parse_report(
             Sony::DualSense,
@@ -1102,11 +845,7 @@ mod tests {
             false,
         );
         let out_out = tracker.update(TouchpadMode::MapOnly, &close, false, true, false, t0);
-        assert!(
-            out_out.map_zoom < -200,
-            "pinch should zoom out, got {}",
-            out_out.map_zoom
-        );
+        assert!(out_out.map_zoom < -200, "pinch should zoom out, got {}", out_out.map_zoom);
 
         // Closing the map while fingers are still held suppresses accidental gameplay swipe until lift.
         let drag_after_close = parse_report(
@@ -1114,14 +853,7 @@ mod tests {
             &ds_usb_report(Some((1, 1600, 540)), None),
             false,
         );
-        let out_close = tracker.update(
-            TouchpadMode::Full,
-            &drag_after_close,
-            false,
-            false,
-            false,
-            t0,
-        );
+        let out_close = tracker.update(TouchpadMode::Full, &drag_after_close, false, false, false, t0);
         assert!(out_close.clear_pulse);
         assert_eq!(out_close.pulse_buttons, 0);
     }
@@ -1132,48 +864,20 @@ mod tests {
         let t0 = Instant::now();
 
         // Click on right half -> click_as_menu stays true even if finger slides left while held.
-        let right = parse_report(
-            Sony::DualSense,
-            &ds_usb_report(Some((1, 1400, 500)), None),
-            false,
-        );
-        assert!(
-            tracker
-                .update(TouchpadMode::Split, &right, true, false, false, t0)
-                .click_as_menu
-        );
+        let right = parse_report(Sony::DualSense, &ds_usb_report(Some((1, 1400, 500)), None), false);
+        assert!(tracker.update(TouchpadMode::Split, &right, true, false, false, t0).click_as_menu);
 
-        let slid_left = parse_report(
-            Sony::DualSense,
-            &ds_usb_report(Some((1, 200, 500)), None),
-            false,
-        );
-        assert!(
-            tracker
-                .update(TouchpadMode::Split, &slid_left, true, false, false, t0)
-                .click_as_menu
-        );
+        let slid_left = parse_report(Sony::DualSense, &ds_usb_report(Some((1, 200, 500)), None), false);
+        assert!(tracker.update(TouchpadMode::Split, &slid_left, true, false, false, t0).click_as_menu);
 
         // Release click -> clears.
-        assert!(
-            !tracker
-                .update(TouchpadMode::Split, &slid_left, false, false, false, t0)
-                .click_as_menu
-        );
+        assert!(!tracker.update(TouchpadMode::Split, &slid_left, false, false, false, t0).click_as_menu);
 
         // Click on left half -> stays VIEW (click_as_menu == false).
-        assert!(
-            !tracker
-                .update(TouchpadMode::Split, &slid_left, true, false, false, t0)
-                .click_as_menu
-        );
+        assert!(!tracker.update(TouchpadMode::Split, &slid_left, true, false, false, t0).click_as_menu);
 
         // Full mode never redirects click to MENU even on the right half.
-        assert!(
-            !tracker
-                .update(TouchpadMode::Full, &right, true, false, false, t0)
-                .click_as_menu
-        );
+        assert!(!tracker.update(TouchpadMode::Full, &right, true, false, false, t0).click_as_menu);
     }
 
     #[test]
@@ -1188,121 +892,22 @@ mod tests {
             &ds_usb_report(Some((1, 400, 500)), Some((2, 1200, 500))),
             false,
         );
-        assert_eq!(
-            tracker
-                .update(TouchpadMode::Full, &two, false, false, false, t0)
-                .pulse_buttons,
-            0
-        );
+        assert_eq!(tracker.update(TouchpadMode::Full, &two, false, false, false, t0).pulse_buttons, 0);
 
-        let one_moved = parse_report(
-            Sony::DualSense,
-            &ds_usb_report(Some((1, 1500, 500)), None),
-            false,
-        );
+        let one_moved = parse_report(Sony::DualSense, &ds_usb_report(Some((1, 1500, 500)), None), false);
         assert_eq!(
             tracker
-                .update(
-                    TouchpadMode::Full,
-                    &one_moved,
-                    false,
-                    false,
-                    false,
-                    t0 + Duration::from_millis(40)
-                )
+                .update(TouchpadMode::Full, &one_moved, false, false, false, t0 + Duration::from_millis(40))
                 .pulse_buttons,
             0
         );
 
         // Opening the F10 settings menu clears active pulses and suppresses swipes & split-click.
-        let out_menu = tracker.update(
-            TouchpadMode::Split,
-            &one_moved,
-            true,
-            false,
-            true,
-            t0 + Duration::from_millis(60),
-        );
+        let out_menu = tracker.update(TouchpadMode::Split, &one_moved, true, false, true, t0 + Duration::from_millis(60));
         assert!(out_menu.clear_pulse);
         assert!(!out_menu.click_as_menu);
         assert_eq!(out_menu.pulse_buttons, 0);
         assert_eq!(out_menu.map_pan, [0.0, 0.0]);
         assert_eq!(out_menu.map_zoom, 0);
-    }
-
-    #[test]
-    fn create_alone_does_nothing_and_the_click_stays_view() {
-        assert_eq!(create_as_on_ps5(VIEW | MENU, true, false), MENU, "Create alone: nothing");
-        assert_eq!(create_as_on_ps5(VIEW, true, true), VIEW, "the click held too: View");
-        assert_eq!(create_as_on_ps5(VIEW, false, true), VIEW, "the click: View (the map)");
-    }
-
-    #[test]
-    fn split_click_keeps_create_view_bit_when_both_held() {
-        assert_eq!(split_click(VIEW, false), MENU);
-        assert_eq!(split_click(VIEW, true), VIEW | MENU);
-        assert_eq!(split_click(VIEW | UP, false), MENU | UP);
-    }
-
-    #[test]
-    fn a_swipe_pulse_is_merged_until_it_expires() {
-        let mut touch = Touch::default();
-        let t0 = Instant::now();
-        touch.pulse = Some((UP, t0 + PULSE_DURATION));
-        assert_eq!(
-            touch.buttons(false, false, 0x4, t0 + Duration::from_millis(20)),
-            0x4 | UP
-        );
-        assert_eq!(touch.buttons(false, false, 0x4, t0 + PULSE_DURATION), 0x4);
-        assert!(touch.pulse.is_none());
-        touch.pulse = Some((DOWN, t0 + PULSE_DURATION));
-        assert_eq!(touch.buttons(true, false, VIEW, t0), MENU | DOWN);
-        touch.reset();
-        assert!(touch.pulse.is_none());
-    }
-
-    #[test]
-    fn sdl_fingers_scale_onto_the_hid_surface_and_swipe_like_hid_reports() {
-        let packets = sdl_packets(false, [Some((0, 0.5, 1.0)), None]);
-        let frame = packets.as_slice()[0];
-        assert_eq!((frame.width, frame.height), (DS_WIDTH, DS_HEIGHT));
-        assert_eq!(
-            frame.points[0],
-            Some(TouchPoint {
-                id: 0,
-                x: 960,
-                y: 1079
-            })
-        );
-        assert_eq!(frame.points[1], None);
-
-        let ds4 = sdl_packets(true, [None, Some((1, 2.0, f32::NAN))]).as_slice()[0];
-        assert_eq!((ds4.width, ds4.height), (DS4_WIDTH, DS4_HEIGHT));
-        assert_eq!(
-            ds4.points[1],
-            Some(TouchPoint {
-                id: 1,
-                x: 1919,
-                y: 0
-            })
-        );
-
-        // A rightward swipe read through SDL pulses d-pad right, as a HID one does.
-        let mut t = TouchpadTracker::new();
-        let t0 = Instant::now();
-        let none = sdl_packets(false, [None, None]);
-        t.update(TouchpadMode::Full, &none, false, false, false, t0);
-        let start = sdl_packets(false, [Some((0, 0.2, 0.5)), None]);
-        t.update(TouchpadMode::Full, &start, false, false, false, t0);
-        let end = sdl_packets(false, [Some((0, 0.7, 0.52)), None]);
-        let out = t.update(
-            TouchpadMode::Full,
-            &end,
-            false,
-            false,
-            false,
-            t0 + Duration::from_millis(120),
-        );
-        assert_eq!(out.pulse_buttons, RIGHT);
     }
 }
