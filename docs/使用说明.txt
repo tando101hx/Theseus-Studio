@@ -14,3 +14,46 @@ F9 性能面板 / F10 画面设置 / F2 修改器（需开启插件）；修改�
 - 启动器默认关闭提交提前（BOGDY_SUBMIT_AHEAD=0），减少长时间游玩后 GPU 卡死/掉设备风险。
 - RT 首帧保护改为：首次进世界 + 每次完整 TLAS 重建时重新 hold 60 帧；开地图/设置/保存不再触发。
 - 画面设置页新增：手柄·DualSense 原生震动强度（关/低/中/高/强，写 BOGDY_HAPTICS_GAIN_DB）、预热/编译并行线程数（自动/4/8/12/16/24，传 --jobs 给 prepare）。
+
+--- 2026-12-19 凌晨更新（缝入 Jaxe 2026.12.18.1～.7）---
+- 着色器翻译提速：live_edges 状态去重改为子集查表（live_edges 的 O(n²) 扫描去掉）；读取失败/无 DXIL 形式的 phi 改为一次性全部重来（RetryAll），不再一次只丢一个反复重翻。
+- 新增 BOGDY_LOOP_FOLD：0/off 关；all/1 全部着色器；不设=只对含 s_barrier 的计算/网格着色器启用。循环到达迭代上限时不再从循环内直接退出（abort/Ret），改为在循环出口分支上判断上限，避免组内其他线程在循环后的屏障处干等导致 GPU 重置；顺带降低部分循环着色器的 VGPR 占用。
+- 非均匀堆索引：A 卡（含 RX 7000/9000）默认对贴花投影程序 3e28ebd6128bd351 加 NonUniformResourceIndex（原来只在 RX 6000 默认），对应 Jaxe 12.18.7 的受伤/开枪/击倒崩溃（damage effect）修复；BOGDY_HEAP_NONUNIFORM 仍可手动覆盖。
+- 注意：本次改了着色器翻译，首次进游戏会重新编译一次着色器（缓存会按新翻译器自动失效）。
+- 已确认 Theseus 2.4.0 里本来就有、无需再缝的：空命令列表跳过（has_gpu_work）、光追实例表/偏移复用（LiveSlab）、局部光追阴影颗粒/方块（whole.rs WaveWide 两条 + idle_lds_reads）。
+
+--- 2026-12-19 凌晨 1:15 更新（VODKA 0.7.7 波次 / 本机编译优化）---
+- 本机编译改用 target-cpu=native（i7-12700KF：AVX2/FMA/BMI2 等；不含 AVX-512，AVX2 机器通用），CPU 侧重写/翻译/解压路径受益。
+- 从 VODKA 0.7.7 合入无冲突的部分：
+  1) sparse.rs：显存有压力/预算超标时，空闲映射块 0.5 秒回收（原先固定 2 秒），压力解除后恢复；最旧块的到期时间按压力动态算。
+  2) queues.rs：split_async_prelude（最近 4 帧有 compute 时提前暴露上传 fence；需 host 配合，当前默认未启用）。
+  3) shadow.rs / ownedslab.rs：owned_buffer 归并到 slabs、fed 元素别名标记。
+- 想再往上抽帧率的可试开关（默认关闭）：BOGDY_ASYNC_COMPUTE=1（异步计算与图形重叠，之前因个别掉设备问题默认 0；不稳就改回 0）。
+- 还没合进来的（上游 0.7.7 的 Wave 2/3，冲突多需逐块改）：Wave2 绘制热路径（FlatBundleCache / BundleRecordCache / TransientTableCache / raw_at_fast / fed_table_srv_cache）、4MiB 复用复制 slab、G4 混合屏障合并、PGO 构建。
+
+--- 2026-12-19 第二轮更新（vodka-rdna 12/18 PR #257 提前 mip 上传录制）---
+- 合入 vodka-rdna PR #257（early-mip-recording，0 冲突）：新增 crate::host::mip_early（host/mip_early.rs），CPU 贴图上传（mip）可在提交线程上把“新鲜、只写一次”的 CPU 上传对象提前录制成单独命令列表由辅助线程准备，原队列仍为准，不冲突才采用。
+- 开关：BOGDY_MIP_EARLY=1 启用（默认关）；日志里会打 mip early cumulative: checked/offered/used/... 计数。
+- 同时已把此前合并的 VODKA 0.7.7 部分（sparse/queues/shadow/ownedslab）和上一次的 target-cpu=native 一起重编进本版引擎。
+- 试过但冲突太大未合的：vodka-rdna #260（Spare 池改 kept+size+时间表）、#254（大块上传保留，bogdy 已有自己的 UPLOAD_GROWTH 逻辑）、#249（bogdy cardmem 已有 placed 计入的等价修复）、#256（replay shader 复用，14 处冲突）。VODKA 0.7.7 Wave2/3 其余同前。
+
+--- 2026-12-19 修复（预热退出码 2）---
+- 原因：启动器「预热/编译并行线程数」选了 8 后给引擎传 `prepare --jobs 8`，但引擎 `prepare` 命令不接受 --jobs → 立即退出码 2（日志：error: unexpected argument '--jobs' found）。
+- 修复：引擎 `prepare` 新增 `--jobs <N>` 参数（作用于着色器翻译线程数），已重编本版 Theseus-Engine.exe。
+
+--- 2026-12-19 第三轮（VODKA 0.7.7 VRAM 部分 + PGO 调查）---
+- 查了 VODKA 0.7.7 的「高帧率+稳」路子：Wave1-3 CPU 热路径 + LLVM PGO 构建 + VRAM/堆修复。
+- PGO 在本机做不了：windows-gnu 工具链不带 profiler_builtins（-Cprofile-generate 报错），-Zbuild-std 编 core 失败；MSVC 工具链缺少 VS Build Tools / Windows SDK（无 link.exe），装不了。
+- 本轮合入（VODKA 0.7.7 VRAM 部分，冲突手工解）：
+  1) texheap.rs：堆压实（compaction）的 slack 从「3 块才压」改成「过预算时 2 块就压（回收整块后留 1 块）」。
+  2) poolheap.rs：tiled alias 走新签名；BOGDY_ALIAS_TILED 未设=仅非 A 卡/非 Wine，设 1 可强制 A 卡（opt-in），设 0 关闭。
+  3) pieces.rs：CHUNK 改 pub(crate) 供 heaps 用。
+- 试合并后回退：heaps.rs / pager.rs（上游测试依赖其上游内部的 Heap/POOLS/WARM_HITS，和 bogdy 现有实现不兼容，测试编译不过，先保持 bogdy 原样）。
+
+--- v1.6 (2026-12-19) ---
+- Jaxe 2026.12.18 着色器修复：live_edges 子集查表（not_covered）、RetryAll、BOGDY_LOOP_FOLD（含 s_barrier 的计算/网格循环上限折叠）、AMD 贴花 BOGDY_HEAP_NONUNIFORM 默认。
+- VODKA 0.7.7 部分：sparse 0.5s 压力回收、queues split_async_prelude、shadow/ownedslab（4MiB 复用复制 slab + GPU 补零）、texheap 压实 slack、poolheap tiled alias（BOGDY_ALIAS_TILED 可 A 卡 opt-in）、heaps（Geometry tile heap/32MiB 小卡 heap）、pager（拒绝退避/弹性）、heapfeed（scatter 时合并间隔 0）。
+- vodka-rdna PR #257：提前 mip 上传录制（BOGDY_MIP_EARLY=1 启用）。
+- 启动器「预热并行线程数」传给 prepare 的 --jobs 已被引擎接受（修复退出码 2）。
+- RT 首帧保护：完整 TLAS 重建只有在经历过 >30 帧无 trace（加载）后才重新 hold；过场动画切镜头不再重新 hold，消除闪一下的小光点。
+- target-cpu=native（i7-12700KF；AVX2）。
