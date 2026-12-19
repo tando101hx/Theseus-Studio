@@ -8661,6 +8661,52 @@ impl Host {
     /// copy batch (`BOGDY_OPT_COPY_BATCH`): submits pieces, small uploads and
     /// heap-feed copies together, keeping only the final bytes of overlapping
     /// ranges and folding adjacent ranges.
+    /// Zero fills the ranges crate::ownedslab reused from freed copy slabs
+    /// (GPU copies from its zero source), before any upload may target them.
+    fn flush_slab_zeros(&self, number: u64) {
+        let zeros = crate::ownedslab::take_pending_zeros();
+        if zeros.is_empty() {
+            return;
+        }
+        let Some(source) = crate::ownedslab::zero_source() else { return };
+        let refs: Vec<CopyRef<'_>> = zeros
+            .iter()
+            .map(|(dst, len)| CopyRef { class: CopyClass::Object, to: dst, from: source, offset: 0, at: 0, len: *len })
+            .collect();
+        self.copy_send_refs(number, &refs);
+        for (dst, _) in zeros {
+            retire(dst);
+        }
+    }
+
+    /// Test helper for crate::ownedslab's tests: one copy on the copy queue,
+    /// after any pending slab zero fills, and wait for it.
+    #[cfg(test)]
+    pub(crate) fn slab_test_copy(&self, from: &ID3D12Resource, to: &ID3D12Resource, len: u64) {
+        let _guard = self.submitted.lock().unwrap();
+        assert_eq!(started(), finished(), "run this test alone");
+        let number = STARTED.fetch_add(1, Ordering::AcqRel) + 1;
+        retire((from.clone(), to.clone()));
+        if crate::ownedslab::zeros_waiting() {
+            self.flush_slab_zeros(number);
+        }
+        self.copy_send_refs(number, &[CopyRef { class: CopyClass::Object, to, from, offset: 0, at: 0, len }]);
+        self.signal_copies();
+        let value = self.copy_sent.load(Ordering::Acquire);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            // SAFETY: this queue signalled its own fence after the copy.
+            let done = unsafe { self.copy_fence.GetCompletedValue() };
+            assert_ne!(done, u64::MAX, "device removed");
+            if done >= value {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "copy timed out");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        FINISHED.store(number, Ordering::Release);
+        bury(number);
+    }
     pub(crate) fn copy_send_refs(&self, number: u64, copies: &[CopyRef<'_>]) {
         let _zone = bogdy_tracy::zone!("copy_send_refs");
         if copies.is_empty() {
@@ -8793,6 +8839,9 @@ impl Host {
     #[inline(never)]
     fn copy_batch_send(&self, number: u64, mut coalesce: Option<&mut PreludeSends>) {
         let _zone = bogdy_tracy::zone!("copy_batch_send");
+        if crate::ownedslab::zeros_waiting() {
+            self.flush_slab_zeros(number);
+        }
         let pieces = crate::pieces::take();
         let owned_all = if crate::shadow::owned_sends_waiting() {
             crate::shadow::owned_sends(number)

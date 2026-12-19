@@ -4,6 +4,11 @@ All notable changes to VIctory Bogdy. Credits for the programs this one is based
 ported code, are in [NOTICE.md](NOTICE.md); their own history stays in their repositories and in this
 repository's Git history.
 
+## [2.4.0-vodka077-ownedslab] - 2026-12-19
+
+### Changed
+- VODKA 0.7.7 copy-slab rework: ownedslab.rs replaced with upstream (4 MiB producer-segregated copy slabs, slot reuse, GPU zero-fill via zero source, trim idle); host.rs got flush_slab_zeros called from copy_batch_send (zero-fills reused ranges before uploads, retire(dst) after submit) plus #[cfg(test)] slab_test_copy; env names BOGDY_COPY_SLAB_REUSE / BOGDY_COPY_SLAB_BINS / BOGDY_COPY_SLAB_BUDGET / BOGDY_COPY_SLAB / BOGDY_SHADOW_SLABS.
+
 ## [2.4.0-vodka077-heaps] - 2026-12-19
 
 ### Changed
