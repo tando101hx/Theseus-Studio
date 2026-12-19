@@ -159,6 +159,10 @@ fn hook(hwnd: HWND) {
         let title = wm::GetWindowLongPtrW(hwnd, wm::GWLP_WNDPROC);
         wm::SetPropW(hwnd, TITLE_PROC, title as *mut c_void);
         wm::SetWindowLongPtrW(hwnd, wm::GWLP_WNDPROC, window_proc as *const () as isize);
+        // Theseus 2.0: the visible identity (caption "Theseus | GTA VI"), brands 1.0-1.8.
+        if wm::GetParent(hwnd).is_null() {
+            wm::SetWindowTextW(hwnd, bogdy_gpu::branding::window_title_wide().as_ptr());
+        }
     }
 }
 

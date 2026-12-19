@@ -128,9 +128,12 @@ pub fn run(
         Unimplemented::Trap => UnimplementedPolicy::Trap,
         Unimplemented::Zero => UnimplementedPolicy::ReturnZero,
     };
-    let with_dlls = WithTitleDlls {
-        inner: &resolver,
-        dlls: &dlls,
+    // Theseus 2.0: skip the title's intro videos (`VICTORY_SKIP_INTRO`, bogdy_hle::modules::bink).
+    let with_dlls = bogdy_hle::modules::bink::SkipIntro {
+        inner: &WithTitleDlls {
+            inner: &resolver,
+            dlls: &dlls,
+        },
     };
     let show = |name: &str, report: BindReport| {
         println!(
@@ -307,6 +310,10 @@ pub fn run(
     crate::hooks::streamed_final(&hash, image.base());
     bogdy_hle::mouselook::install_for(&hash, image.base());
     bogdy_hle::vehicle::install_for(&hash, image.base());
+    // Theseus 2.0: waking the title's job workers at its main thread's task-graph joins
+    // (`BOGDY_JOIN_WAKE`, opt-in, default off).
+    // SAFETY: the mapped title image; no title thread runs yet.
+    unsafe { bogdy_hle::joinwake::install(&hash, image.base()) };
     bogdy_hle::native_actions::install_for(&hash, image.base());
     crate::hooks::render_phases(&hash, image.base());
     crate::hooks::render_phases_create(&hash, image.base());
@@ -335,6 +342,10 @@ pub fn run(
     crate::hooks::install_instance_list_guard(&hash, image.base(), image.info().size_of_image as usize);
     crate::record_room::install(&hash, image.base());
     crate::weather::install(&hash, image.base());
+    // Theseus 2.0: `BOGDY_NO_SPEED_DROP=1`: the title keeps rising texture bands at speed
+    // (off by default; the hold only writes one f32 global of the mapped title image).
+    // SAFETY: the mapped title image; no title thread runs yet.
+    unsafe { bogdy_hle::speeddrop::install(&hash, image.base()) };
     crate::rain::install(&hash, image.base(), image.info().size_of_image as usize, crate::weather::installed());
     crate::copyback::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
     crate::hooks::mip_counts(&hash, image.base());
@@ -354,7 +365,7 @@ pub fn run(
         late.load(file, show).map_err(|e| format!("{e:#}"))
     }));
     // SAFETY: imports are bound; from here on we run title code.
-    let main = unsafe { Arc::new(image).spawn_main(dlls, bogdy_hle::modules::placement::title_thread)? };
+    let main = unsafe { Arc::new(image).spawn_main(dlls, bogdy_hle::modules::placement::main_title_thread)? };
     let code = main
         .join()
         .map_err(|_| anyhow::anyhow!("title main thread panicked"))??;
@@ -574,9 +585,11 @@ impl LateDlls {
                     inner: &hle,
                     dlls: &mapped,
                 };
-                let resolver = bogdy_loader::WithTitleDlls {
-                    inner: &old,
-                    dlls: &new,
+                let resolver = bogdy_hle::modules::bink::SkipIntro {
+                    inner: &bogdy_loader::WithTitleDlls {
+                        inner: &old,
+                        dlls: &new,
+                    },
                 };
                 for (name, dll) in &new {
                     println!(

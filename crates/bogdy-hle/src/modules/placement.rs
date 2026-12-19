@@ -615,8 +615,21 @@ fn ensure_title_audio(priority: i32, register: impl FnOnce() -> Option<ProAudio>
 /// Binds the calling thread, one that runs title code, where the title's
 /// threads run and sets the console's floating-point mode. Called first by such a thread.
 pub fn title_thread() {
+    // Theseus 2.0: profiler (`BOGDY_PROFILE`) and `BOGDY_CORE_THREADS=main` pinning.
+    bogdy_gpu::prof::title_thread();
     console_float_mode();
     bind(current_thread(), Side::Title);
+    if bogdy_gpu::core_threads_main() {
+        // SAFETY: the calling thread's ID is always valid.
+        bogdy_gpu::core_threads_title(unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() });
+    }
+}
+
+/// Called exactly once by the loader, before the title's entry point.
+pub fn main_title_thread() {
+    bogdy_gpu::prof::main_thread();
+    title_thread();
+    bogdy_gpu::core_threads_main_started();
 }
 
 /// MXCSR's flush-to-zero (results) and denormals-are-zero (inputs) bits.
@@ -743,6 +756,10 @@ pub extern "system" fn CreateThread(
         if flags & CREATE_SUSPENDED == 0 {
             host!("kernel32.dll", "ResumeThread": extern "system" fn(*mut c_void) -> u32)(thread);
         }
+    }
+    if !thread.is_null() && bogdy_gpu::core_threads_main() {
+        // SAFETY: CreateThread returned this handle and the caller has not received it yet.
+        bogdy_gpu::core_threads_title(unsafe { windows_sys::Win32::System::Threading::GetThreadId(thread) });
     }
     thread
 }

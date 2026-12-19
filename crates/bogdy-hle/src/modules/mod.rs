@@ -10,6 +10,8 @@
 
 pub mod apu;
 pub mod audio;
+// Theseus 2.0: intro video skip (`VICTORY_SKIP_INTRO`).
+pub mod bink;
 pub mod d3d12x;
 pub mod display;
 pub mod dsp;

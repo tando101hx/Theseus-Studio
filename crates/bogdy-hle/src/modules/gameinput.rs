@@ -415,6 +415,26 @@ fn hotkeys_and_menu(
     back: crate::settings::BackPads,
     chord: bool,
 ) -> (Option<PadState>, Vec<KeyState>) {
+    // Theseus 2.0: Bogdy Menu's hold (`crate::menu_hold`): the pad buttons it names are
+    // released and, with its keyboard bit, the navigation keys taken away, before the
+    // layer's menu and the title see the poll.
+    let (mut pad, mut keys) = (pad, keys);
+    {
+        use crate::menu_hold as hold;
+        const BITS: [(u32, u32); 6] = [
+            (hold::XINPUT_DPAD_UP, UP),
+            (hold::XINPUT_DPAD_DOWN, DOWN),
+            (hold::XINPUT_DPAD_LEFT, LEFT),
+            (hold::XINPUT_DPAD_RIGHT, RIGHT),
+            (hold::XINPUT_A, A),
+            (hold::XINPUT_B, B),
+        ];
+        let mask = hold::current();
+        if mask != 0 {
+            pad.buttons &= !hold::pad_bits(mask, &BITS);
+            keys.retain(|k| !hold::hides_key(mask, k.virtual_key));
+        }
+    }
     let (pad, keys) = menu_input(pad, perf_key(keys), back, chord);
     (pad, alert_key(keys))
 }

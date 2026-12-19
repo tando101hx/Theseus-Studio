@@ -1376,6 +1376,8 @@ extern "system" fn ingame_ticking(state: usize) -> usize {
     #[cfg(feature = "diagnostics")]
     bogdy_gpu::ticks::entered();
     bogdy_hle::reflex::tick_begin();
+    // Theseus 2.0: AMD Radeon Anti-Lag 2 wait just before the title reads its input.
+    bogdy_hle::antilag::tick_begin();
     #[cfg(feature = "diagnostics")]
     bogdy_gpu::ticks::calling();
     let result = original(state);
@@ -1432,6 +1434,9 @@ pub fn reflex(blake3_hex: &str, base: usize) {
                 }
                 if std::ptr::eq(original, &POST_FRAME_TOKEN) {
                     bogdy_hle::dlss::render_thread_hooked();
+                }
+                if std::ptr::eq(original, &INGAME_TICK) {
+                    bogdy_hle::antilag::tick_hooked();
                 }
             }
             Err(e) => tracing::warn!("hook: {name} at title+{:#x} not placed: {e}; {without}", f.rva),

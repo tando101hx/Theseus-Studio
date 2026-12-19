@@ -419,6 +419,35 @@ pub(crate) fn policy() -> &'static HostPolicy {
     HOST.get().unwrap_or_else(|| &UNSELECTED)
 }
 
+/// Theseus 2.0: the selected host adapter's PCI vendor id (0x1002 AMD / 0x10de NVIDIA / 0x8086 Intel),
+/// from the host policy installed when the device was created.
+pub(crate) fn card_vendor() -> Option<u32> {
+    let policy = policy();
+    match policy.vendor {
+        Vendor::Amd => Some(AMD),
+        Vendor::Nvidia => Some(NVIDIA),
+        Vendor::Intel => Some(INTEL),
+        Vendor::Other(0) => None,
+        Vendor::Other(id) => Some(id),
+    }
+}
+
+/// Theseus 2.0: whether the host adapter is an AMD Radeon.
+pub(crate) fn is_amd() -> bool {
+    policy().vendor == Vendor::Amd
+}
+
+/// Theseus 2.0: whether the host adapter policy says AMD (the only way other modules
+/// may ask: the policy lint forbids naming the vendor enum outside this module).
+pub(crate) fn amd_host() -> bool {
+    is_amd()
+}
+
+/// Theseus 2.0: AMD's PCI vendor id, for modules that compare against `card_vendor()`.
+pub(crate) fn amd_id() -> u32 {
+    AMD
+}
+
 /// For wording only: the host device is on an NVIDIA GPU.
 pub(crate) fn nvidia() -> bool {
     policy().vendor == Vendor::Nvidia

@@ -969,19 +969,43 @@ mod host_ram_tests {
 /// shadows), scaled down
 /// when free physical RAM is low. Never returns less than 2,000 ms.
 pub(crate) fn ram_idle_ms(avail_phys: Option<u64>) -> u64 {
+    // Theseus 2.0: the memory saver (1.8 GiB-class / 24 GiB and less) shortens
+    // the normal and moderate idle timeouts (BOGDY_MEMORY_SAVER=1|0|auto).
+    ram_idle_ms_for(avail_phys, crate::memory_saver::enabled())
+}
+
+fn ram_idle_ms_for(avail_phys: Option<u64>, saver: bool) -> u64 {
     const GIB: u64 = 1024 * 1024 * 1024;
-    const NORMAL_MS: u64 = 10_000;
-    const MODERATE_MS: u64 = 5_000;
+    let (normal_ms, moderate_ms) = if saver { (5_000, 3_000) } else { (10_000, 5_000) };
     const HIGH_MS: u64 = 2_000;
     let Some(avail) = avail_phys else {
-        return NORMAL_MS;
+        return normal_ms;
     };
     if avail < 2 * GIB {
         HIGH_MS
     } else if avail < 4 * GIB {
-        MODERATE_MS
+        moderate_ms
     } else {
-        NORMAL_MS
+        normal_ms
+    }
+}
+
+#[cfg(test)]
+mod ram_idle_tests {
+    use super::ram_idle_ms_for;
+
+    const GIB: u64 = 1 << 30;
+
+    #[test]
+    fn the_memory_saver_shortens_the_normal_and_moderate_timeouts() {
+        assert_eq!(ram_idle_ms_for(Some(8 * GIB), false), 10_000);
+        assert_eq!(ram_idle_ms_for(Some(3 * GIB), false), 5_000);
+        assert_eq!(ram_idle_ms_for(Some(GIB), false), 2_000);
+        assert_eq!(ram_idle_ms_for(None, false), 10_000);
+        assert_eq!(ram_idle_ms_for(Some(8 * GIB), true), 5_000);
+        assert_eq!(ram_idle_ms_for(Some(3 * GIB), true), 3_000);
+        assert_eq!(ram_idle_ms_for(Some(GIB), true), 2_000);
+        assert_eq!(ram_idle_ms_for(None, true), 5_000);
     }
 }
 
@@ -3047,7 +3071,9 @@ fn create(usage: HostUse) -> Result<Host, DeviceFailure> {
                 ),
             }
         }
-        let (device, selected, desc) = select_device(usage)?;
+        let (device, selected, desc) = select_device(usage).inspect_err(|_| crate::tdr::log())?;
+        // Theseus 2.0: log the Windows GPU timeout settings once the device is made (#1054).
+        crate::tdr::log();
         let adapter = selected.cast::<IDXGIAdapter3>().ok();
         let description = String::from_utf16_lossy(&desc.Description);
         let name = description.trim_end_matches('\0');
@@ -18567,6 +18593,7 @@ impl Meter {
             self.intervals_line();
             crate::submitahead::line(frames);
             crate::reflex::line();
+            crate::antilag::line();
             #[cfg(feature = "diagnostics")]
             crate::descriptor::makings_line();
             #[cfg(feature = "diagnostics")]
@@ -21294,7 +21321,8 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
             CLASS,
-            w!("BOGDY"),
+            // Theseus 2.0: the program window's caption, branded as Theseus (was "BOGDY").
+            PCWSTR(crate::branding::window_title_wide().as_ptr()),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             CW_USEDEFAULT,
             CW_USEDEFAULT,

@@ -67,3 +67,19 @@ F9 性能面板 / F10 画面设置 / F2 修改器（需开启插件）；修改�
 - [D] Ultra 设置锁（#348，larp-more-better v0.6.3）：新增 crates/bogdy-hle/src/settings/held.rs，默认锁住 rt_directional_shadows≤Low（高挡阳光下头发发光）、global_illumination_quality≤High（Ultra 户外白雾）、tree_quality/imposter_quality≤标题默认（更高树消失）、alpha_transmission≤标题默认（更高脸上彩噪）、rt_local_shadows≤标题默认（更高局部灯块状块）、tree_tessellation_enabled 默认关（闪烁+GPU 重）；BOGDY_ULTRA_HOLDS=0 全部放开，BOGDY_RT_SUN_ABOVE_LOW=1 / BOGDY_RT_GI_ULTRA=1 / BOGDY_TREES_ABOVE_RETAIL=1 / BOGDY_THIN_LIGHT_ABOVE_RETAIL=1 / BOGDY_RT_LOCAL_SHADOWS_ABOVE_RETAIL=1 单放。
 - 新开关登记：pipeline/manifest.rs 运行时列表 + scripts/engine-switches.txt。
 - 验证：12 个着色器主 DXIL + 10 个 AMD_VARIANT_NO_CAND_CAP 变体 DXC 重编通过；bogdy-game/bogdy-hle/bogdy-shader/bogdy 单测全过（85 / 530+11 / 265 / 4）；新引擎 Theseus-Engine.exe 已重编 x86-64-v3 并去 debug 段（SHA-256 d1f25ff7…3dc1），12 个重编 DXIL 已覆盖进 Theseus/shader-replace-amd（含 rt-uncapped）。
+
+--- 2.0 (2026-12-19) 大版本：全量 VODKA 0.8.0 基座 ---
+- 基座整体换成 VODKA 0.8.0（crate 全部改名 bogdy），保留 Theseus 的启动器契约（prepare 子命令 / NightFix 分档配置）：
+  CPU/显存：描述符分块 RwLock、批量提升描述符读、StagedMemo/TransientTableCache/FlatBundleCache、per-slice mip 掩码、texture_layout 1024 分片缓存、预热管线线程、directslab 4MiB 上传 slab、120 FPS 上限、按适配器的显存模型。
+  AMD/光追：全部 AMD 着色器 plain-branch 重写；翻译器与 13 个替换着色器 38 处 committed-triangle 命中读数保护；4MiB RT slab；PINGPONG_EXCHANGE 默认关（反射重影修复）；cube-array 路灯、水下/瀑布修复、头发阴影 Wave32 局部性、太阳阴影 tile 打包、局部 RT 阴影采样分配 + 32-lane 阴影掩码（RX 9000 块状阴影修复）。
+  帧生成/延迟：openNR（RTX 40/50 原生 FG）、INT8 路径、NIS 锐化；Streamline/Reflex 新开关；提交顺序互斥（queue.rs order / ThinBatch / on_worker）与 DRED 采集（修复 relay/value-wait 死锁闪退 0xc0000005）。
+- 已还原并重新接入 1.x 独有模块：
+  * Ultra 设置锁 held.rs（BOGDY_ULTRA_HOLDS=0 全放，单项开关同 1.8）。
+  * AMD Anti-Lag 2（antilag.rs，tick 等待 / present 末尾标记 / 日志）。
+  * NVAPI CVV（nvapi.rs）、TDR 日志（tdr.rs）、内存节省（memory_saver.rs，≤24GiB 自动开，BOGDY_MEMORY_SAVER=1|0|auto）。
+  * BOGDY_CORE_THREADS 核心亲和（cores.rs）、BOGDY_PROFILE 采样（prof.rs）。
+  * Discord Rich Presence（discord.rs + discord_presence.ps1）、Bogdy Menu 输入接管（menu_hold.rs）、片头跳过（VICTORY_SKIP_INTRO / bink.rs）、BOGDY_JOIN_WAKE、BOGDY_NO_SPEED_DROP。
+  * 品牌：窗口标题 "Theseus | GTA VI"、产品名 Theseus Studio、F9/F10 面板 THESEUS；引擎版本号 2.0.0。
+  * 构建：GNU/MSVC 导出表恢复（D3D12SDKVersion/Path + bogdy_engine_menu_open/bogdy_menu_hold）。
+- 说明：1.x 的 hudless 捕获、FSR FG 代理、常驻优先级、复制堆、空绘制跳过、提前 mip 录制、手柄重映射、DualSense USB-HID 细节/蓝牙震动、dstorage 预取、菜单 fov/中文覆盖、shader bary_gs 依赖 0.8.0 已重写的旧内部接口，未回灌；0.8.0 自带对应子系统实现。
+- 验证：cargo check --locked --profile amd --workspace 通过；单测 core 37/37、game 92/92、hle 583/583、shader 302/302 + key 12/12。引擎 x86-64-v3、去 debug 段，SHA-256 8bb70df0…2c62。

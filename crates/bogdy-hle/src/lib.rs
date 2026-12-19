@@ -11,8 +11,13 @@
 //! Resolution order for every import: an implementation in [`modules`],
 //! then the host if [`HostPolicy`] allows that DLL, then `Missing`.
 
+// Theseus 2.0: Discord Rich Presence, Bogdy Menu input hold, speed-drop / join-wake fixes.
+pub mod discord;
 pub mod firstperson;
 mod host;
+pub mod joinwake;
+pub mod menu_hold;
+pub mod speeddrop;
 pub mod modules;
 pub mod mouselook;
 pub mod native_actions;
@@ -25,6 +30,11 @@ pub mod settings;
 // default endpoint refuses it, which otherwise leaves the game silent.
 pub mod spatial_fallback;
 pub mod vehicle;
+
+/// Whether the layer's own settings menu has the input (Bogdy Menu then refuses to open).
+pub fn engine_menu_open() -> bool {
+    modules::gameinput::f10_open()
+}
 
 pub use host::HostPolicy;
 pub use registry::{HleExport, HleModule, registry};
@@ -43,6 +53,8 @@ pub use bogdy_gpu::console;
 pub use bogdy_gpu::copyback;
 pub use bogdy_gpu::descriptor::translate_as_host;
 pub use bogdy_gpu::reflex;
+// Theseus 2.0: AMD Radeon Anti-Lag 2 (AMD path only).
+pub use bogdy_gpu::antilag;
 pub use bogdy_gpu::nvprofile;
 pub use modules::xmem::alias_pool_pages;
 pub use bogdy_gpu::title_wc_heap;

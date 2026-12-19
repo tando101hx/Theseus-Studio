@@ -21,7 +21,19 @@ pub mod framewaits;
 #[cfg(feature = "aftermath")]
 mod aftermath;
 mod allocators;
+pub mod antilag;
+pub mod nvapi;
+// Theseus 2.0: profiler diagnostics (`BOGDY_PROFILE`) and `BOGDY_CORE_THREADS` core affinity.
+pub mod prof;
+mod cores;
+pub use cores::{core_threads_main, core_threads_main_started, core_threads_title};
 mod askwhy;
+// Theseus 2.0: visible identity (window title / product name).
+pub mod branding;
+// Theseus 2.0: GPU timeout detection & recovery log (#1054).
+pub mod tdr;
+// Theseus 2.0: idle system-RAM copies let go sooner on <=24 GiB machines.
+mod memory_saver;
 mod texheap;
 mod barriers;
 mod byteviews;

@@ -11,6 +11,7 @@ mod first_person_fov;
 mod heap_events;
 mod hooks;
 mod inspect;
+mod menu_exports;
 mod mips;
 mod mods;
 mod pieces;

@@ -36,6 +36,14 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKVersion,DATA");
         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKPath,DATA");
+        // Theseus 2.0: Bogdy Menu's handshake (src/menu_exports.rs), looked up by name.
+        println!("cargo:rustc-link-arg-bins=/EXPORT:bogdy_engine_menu_open");
+        println!("cargo:rustc-link-arg-bins=/EXPORT:bogdy_menu_hold");
+    } else if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu") {
+        // Theseus 2.0: GNU/LLVM-MinGW builds need their no_mangle symbols in the PE
+        // export table too: D3D12SDKVersion/D3D12SDKPath for the D3D12 Agility loader
+        // and the two Bogdy Menu handshake functions for ViceHook.
+        println!("cargo:rustc-link-arg-bins=-Wl,--export-all-symbols");
     }
     replacements();
     build_id();

@@ -1283,6 +1283,8 @@ extern "system" fn present(
                 })
                 .collect();
             let reflex = crate::reflex::present_prepare();
+            // Theseus 2.0: AMD Anti-Lag 2 end-of-frame rendering mark before the swap chain present.
+            crate::antilag::frame_rendered();
             let shown = host.present(&texture, &over, frame);
             crate::reflex::present_finish(reflex);
             #[cfg(feature = "diagnostics")]

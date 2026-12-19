@@ -6,10 +6,14 @@
 //! * [`logging`]: one tracing setup for all binaries.
 
 pub mod config;
+// Theseus 2.0: the overlay's display language (zh-CN / en / es, `locales\`).
+pub mod i18n;
 pub mod logging;
 pub mod pad;
 pub mod policy;
 pub mod switch;
+// Theseus 2.0: BOGDY_* switches the settings file can also give.
+pub mod switches;
 
 pub use config::Config;
 pub use policy::{PolicyError, ensure_outside_repo};

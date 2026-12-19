@@ -13,8 +13,15 @@ Wholesale merge of VODKA 0.8.0 (all crates renamed bogdy) on top of Theseus 1.8.
 - 9000 local shadow blocky (rt_local_shadows) fixed by 0.8.0 shader+translator set; crash at relay/value-wait (`0xc0000005` at +0x23cf683) addressed by queue ordering + DRED collection in 0.8.0.
 - Theseus glue kept: `Prepare` subcommand (launcher contract), NightFix per-profile settings (`VICTORY_NIGHTFIX_PROFILE`), `.bogdy-root` marker, vram-model under `launcher/src/`.
 
-### Not carried over yet (Theseus-only, to restore)
-- `crates/bogdy-core/src/i18n.rs` (zh-CN UI), `bogdy-hle` extras (discord, menu_hold, speeddrop, held.rs Ultra holds, zh/menu/fov), `bogdy-gpu` extras (antilag, nvapi, tdr, cores, vendor/adapter, memory_saver, residency_priority, prof, branding, fsrfg_proxy, hudless), `apps/bogdy/src/menu_exports.rs`, `shader/emit/bary_gs.rs`.
+### Restored Theseus 1.x modules on the 0.8.0 base
+- `bogdy-core`: `i18n.rs` (zh-CN/en/es catalogs, `locales/`), `switches.rs` (settings-file switch values), `build.rs` (locale catalog generation).
+- `bogdy-gpu`: `antilag.rs` (AMD Radeon Anti-Lag 2: tick wait, present end-of-frame mark, line log), `nvapi.rs` (NVAPI CPU-visible VRAM), `cores.rs` (`BOGDY_CORE_THREADS`), `prof.rs` (`BOGDY_PROFILE`), `tdr.rs` (TdrLevel/TdrDelay log), `memory_saver.rs` (`BOGDY_MEMORY_SAVER=1|0|auto`, <=24 GiB default), `branding.rs` ("Theseus | GTA VI" window caption, "Theseus Studio" product name), `vendor::card_vendor` / `vendor::is_amd` helpers over the 0.8.0 host policy; host hooks: `ram_idle_ms` via memory saver, `tdr::log` on device create, `antilag::frame_rendered`/`line`, branded window caption in `make_window`.
+- `bogdy-hle`: `settings/held.rs` Ultra holds wired into `applying` (`BOGDY_ULTRA_HOLDS=0` lifts all, per-setting switches lift one), `menu_hold.rs` (Bogdy Menu input hold, `BOGDY_MENU_HOLD=0`), `discord.rs` + `discord_presence.ps1` (Rich Presence helper), `joinwake.rs` (`BOGDY_JOIN_WAKE`), `speeddrop.rs` (`BOGDY_NO_SPEED_DROP`), `modules/bink.rs` (`VICTORY_SKIP_INTRO`), `prof`/`cores` hooks in `placement::title_thread` / `main_title_thread` / `CreateThread`, `engine_menu_open` export.
+- `bogdy-shader`: `translation_format.rs` hash domain strings kept as `vodka translator sources/settings` and `vodka translation table` so the shipped 0.8.0 `translation/manifest.txt` validates (the wholesale rename to `bogdy ...` broke its signature check; `manifest_in_tree_parses` passes again).
+- `bogdy-overlay`: F9 panel and F10 footer brand text "THESEUS".
+- `apps/bogdy`: `menu_exports.rs` (`bogdy_engine_menu_open`, `bogdy_menu_hold`), `build.rs` exports (`/EXPORT:` on MSVC, `-Wl,--export-all-symbols` on GNU so D3D12SDKVersion/Path and the menu handshake are in the PE export table), engine version `2.0.0`.
+- Not restored (their 1.x implementations depend on pre-0.8.0 internals rewritten upstream: hudless capture, FSR FG proxy, residency priority, copy heaps, empty-draw skip, mip-early upload, thin slow log, pad remap, DualSense USB-HID detail/Bluetooth haptics, dstorage prefetch, menu fov/zh overlays, shader `bary_gs`); 0.8.0 has its own implementations of the affected subsystems.
+- Build: `cargo check --locked --profile amd --workspace` clean; tests: core 37/37, game 92/92, hle 583/583 (6 ignored), shader 302/302 + key tests 12/12. Engine built with `-C target-cpu=x86-64-v3`, debug sections stripped, sha256 `8bb70df0348ac56894b221db30f141eafe020f07475f8d83bd62fca0422a2c62`.
 
 ## [1.8] - 2026-12-19
 
