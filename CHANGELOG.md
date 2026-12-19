@@ -4,6 +4,10 @@ All notable changes to VIctory Bogdy. Credits for the programs this one is based
 ported code, are in [NOTICE.md](NOTICE.md); their own history stays in their repositories and in this
 repository's Git history.
 
+## [2.4.0-vrdna257] - 2026-12-19
+
+### Added
+- Merged vodka-rdna PR #257 (early mip recording) cleanly: `host/mip_early.rs` (new), `host.rs`, `mips.rs`, env `BOGDY_MIP_EARLY=1` (default off), manifest switch list updated; tests adapted to `mips::take() -> (Vec<Op>, Ticket)`.
 ## [2.4.0-vodka077-partial] - 2026-12-19
 
 ### Changed

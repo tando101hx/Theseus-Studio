@@ -225,7 +225,7 @@ fn hardware_read_drop_and_recovery_queue_only_allocated_textures() {
     read();
     let initial = shown(2);
     assert!(
-        matches!(take().last(), Some(Op::Shows { hosted, .. }) if Arc::ptr_eq(hosted, &initial))
+        matches!(take().0.last(), Some(Op::Shows { hosted, .. }) if Arc::ptr_eq(hosted, &initial))
     );
     // Hold the real creation worker before issuing the drop. The title
     // must return without waiting and keep the old texture until resume.
@@ -239,7 +239,7 @@ fn hardware_read_drop_and_recovery_queue_only_allocated_textures() {
     issued(handle);
     let issue = start.elapsed();
     assert!(reads_pending(handle));
-    assert!(take().is_empty());
+    assert!(take().0.is_empty());
     with_mips(|m| {
         let r = mip_record(m, handle).unwrap();
         assert!(Arc::ptr_eq(&initial, &r.shown.as_ref().unwrap().2));
@@ -258,7 +258,7 @@ fn hardware_read_drop_and_recovery_queue_only_allocated_textures() {
     }
     let coarse = shown(3);
     eprintln!("Read-free drop issued in {issue:?}, creation worker held for {held:?}");
-    let ops = take();
+    let ops = take().0;
     assert!(
         matches!(&ops[..], [Op::Copy { from, into, .. }, Op::Shows { hosted, .. }]
         if Arc::ptr_eq(from, &initial) && Arc::ptr_eq(into, &coarse) && Arc::ptr_eq(hosted, &coarse))
@@ -271,11 +271,11 @@ fn hardware_read_drop_and_recovery_queue_only_allocated_textures() {
         assert!(advance_ready(&mut m.store, handle, r).is_none());
     });
     assert!(Arc::ptr_eq(&coarse, &shown(3)));
-    assert!(take().is_empty());
+    assert!(take().0.is_empty());
     set_levels(handle, 0);
     read();
     let full = shown(0);
-    let ops = take();
+    let ops = take().0;
     assert!(matches!(ops.last(), Some(Op::Shows { hosted, .. }) if Arc::ptr_eq(hosted, &full)));
     assert!(!ops.iter().any(|op| matches!(op, Op::Copy { .. })));
     release(handle);
@@ -326,7 +326,7 @@ fn hardware_read_partial_array_keeps_old_then_recovers() {
     issued(handle);
     landed(whole, true);
     let old = shown(BASE.first);
-    assert!(matches!(take().last(), Some(Op::Shows { hosted, .. }) if Arc::ptr_eq(hosted, &old)));
+    assert!(matches!(take().0.last(), Some(Op::Shows { hosted, .. }) if Arc::ptr_eq(hosted, &old)));
 
     set_levels(handle, 1);
     let a = buffer(0, slice);
@@ -336,7 +336,7 @@ fn hardware_read_partial_array_keeps_old_then_recovers() {
     assert!(reads_pending(handle));
     landed(b, false);
     assert!(Arc::ptr_eq(&old, &shown(BASE.first)));
-    let ops = take();
+    let ops = take().0;
     assert!(
         ops.iter()
             .any(|op| matches!(op, Op::Upload { .. } | Op::GpuUpload { .. }))
@@ -351,7 +351,7 @@ fn hardware_read_partial_array_keeps_old_then_recovers() {
     issued(handle);
     landed(whole, true);
     let recovered = shown(0);
-    let ops = take();
+    let ops = take().0;
     assert!(
         matches!(ops.last(), Some(Op::Shows { hosted, .. }) if Arc::ptr_eq(hosted, &recovered))
     );
