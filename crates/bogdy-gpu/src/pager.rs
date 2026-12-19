@@ -1095,7 +1095,22 @@ impl RefusalKind {
 }
 
 const REFUSAL_SPIN_THRESHOLD: u32 = 16;
-const REFUSAL_BACKOFF: Duration = Duration::from_millis(1);
+const REFUSAL_YIELD_THRESHOLD: u32 = 64;
+
+#[derive(Debug, PartialEq, Eq)]
+enum RefusalBackoff {
+    Spin,
+    Yield,
+    Sleep(Duration),
+}
+
+fn refusal_backoff(streak: u32) -> RefusalBackoff {
+    match streak {
+        ..=REFUSAL_SPIN_THRESHOLD => RefusalBackoff::Spin,
+        ..=REFUSAL_YIELD_THRESHOLD => RefusalBackoff::Yield,
+        _ => RefusalBackoff::Sleep(Duration::from_millis(1)),
+    }
+}
 
 fn notify_freed(freed_budget: bool, freed_slots: FreedSlots) {
     if freed_budget {
@@ -1146,71 +1161,48 @@ impl Drop for WaiterGuard<'_> {
     }
 }
 
-/// Throttles tight title streaming spin-loops that hammer [`alloc_map`] after
-/// the pool budget or arena room is exhausted. Must be called AFTER dropping
-/// [`Locked`] and [`state()`].
-fn backoff_refusal_with_hook(kind: RefusalKind, backoff: Duration, on_enter_wait: impl FnOnce()) {
-    if backoff.is_zero() {
-        return;
-    }
-    let epoch = kind.epoch();
-    if !note_refusal(kind, epoch) {
-        // Still in the fast burst: nothing was waited for, so nothing was
-        // freed for it.
-        return;
-    }
-    kind.wait_timeout_with_hook(epoch, backoff, on_enter_wait);
-}
-
-/// Counts one refusal of `kind` against this thread's streak at `epoch`,
-/// true once the streak is past [`REFUSAL_SPIN_THRESHOLD`].
-fn note_refusal(kind: RefusalKind, epoch: u64) -> bool {
+/// Count consecutive refusals of this kind since the last success or free.
+fn note_refusal(kind: RefusalKind, epoch: u64) -> u32 {
     let idx = kind.spin_index();
-    let past_threshold = REFUSAL_SPIN.with(|cell| {
+    let streak = REFUSAL_SPIN.with(|cell| {
         let mut spins = cell.borrow_mut();
         let spin = &mut spins[idx];
         if spin.streak == 0 || spin.epoch != epoch {
             spin.epoch = epoch;
             spin.streak = 1;
-            false
         } else {
             spin.streak = spin.streak.saturating_add(1);
-            spin.streak > REFUSAL_SPIN_THRESHOLD
         }
+        spin.streak
     });
     REFUSAL_SPIN_ACTIVE.set(true);
-    past_threshold
+    streak
 }
 
+// Keep the timed-wait boundary available for the signal and wakeup tests.
+#[cfg(test)]
+fn backoff_refusal_with_hook(kind: RefusalKind, backoff: Duration, on_enter_wait: impl FnOnce()) {
+    if backoff.is_zero() {
+        return;
+    }
+    let epoch = kind.epoch();
+    if note_refusal(kind, epoch) > REFUSAL_SPIN_THRESHOLD {
+        kind.wait_timeout_with_hook(epoch, backoff, on_enter_wait);
+    }
+}
+
+#[cfg(test)]
 fn backoff_refusal_with(kind: RefusalKind, backoff: Duration) {
     backoff_refusal_with_hook(kind, backoff, || {});
 }
 
-/// `BOGDY_REFUSAL_PARK=1`: the in-game refusal path parks past the burst as
-/// before, instead of yielding its core. Read once.
-fn refusal_park() -> bool {
-    static PARK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *PARK.get_or_init(|| {
-        std::env::var("BOGDY_REFUSAL_PARK")
-            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
-    })
-}
-
-/// The in-game refusal path: past the burst, give the core away
-/// ([`std::thread::yield_now`]) instead of parking, unless [`refusal_park`]
-/// asks for the park (larp #6659).
-///
-/// A timed park is rounded up to the OS timer tick (about 15.6 ms at the
-/// default resolution), not [`REFUSAL_BACKOFF`]: when the title's frame thread
-/// waits on a streamed load while the pool is full, every refusal then costs a
-/// tick, and a few hundred of them freeze play for seconds. A yield returns at
-/// once when nothing else is ready, and hands the core to the threads that free
-/// memory when something is.
+/// Keep the short burst and yield from RussianSanta12's larpcity/larp#6659.
+/// Sleep only on sustained pressure, after releasing both locks.
 fn backoff_refusal(kind: RefusalKind) {
-    if refusal_park() {
-        backoff_refusal_with(kind, REFUSAL_BACKOFF);
-    } else if note_refusal(kind, kind.epoch()) {
-        std::thread::yield_now();
+    match refusal_backoff(note_refusal(kind, kind.epoch())) {
+        RefusalBackoff::Spin => {}
+        RefusalBackoff::Yield => std::thread::yield_now(),
+        RefusalBackoff::Sleep(delay) => std::thread::sleep(delay),
     }
 }
 
@@ -1582,6 +1574,8 @@ fn elastic_arm(arena: u64) {
 /// bounds, the pool's use `used`, refusals for the budget this frame,
 /// `calm` frames without any, and the card's use against its target, of it
 /// `room` free in the texture heaps for the pool's next textures.
+/// If growth cannot use that room, being over target takes precedence
+/// over continued refusals.
 #[allow(clippy::too_many_arguments)]
 fn elastic_next(
     budget: u64,
@@ -1594,10 +1588,12 @@ fn elastic_next(
     room: u64,
     target: u64,
 ) -> u64 {
-    if refused > 0 && card.saturating_sub(room) + ELASTIC_STEP <= target && budget < most {
-        return (budget + ELASTIC_STEP).min(most);
+    // Hold at the ceiling while a step still fits. Falling through there
+    // would shrink and then regrow on identical samples above target.
+    if refused > 0 && card.saturating_sub(room) + ELASTIC_STEP <= target && budget <= most {
+        return budget.saturating_add(ELASTIC_STEP).min(most);
     }
-    if budget > base && refused == 0 && (calm >= ELASTIC_CALM || card > target) {
+    if budget > base && ((refused == 0 && calm >= ELASTIC_CALM) || card > target) {
         // Never under the pool's use, rounded up to a step.
         let floor = base.max(used.div_ceil(ELASTIC_STEP) * ELASTIC_STEP);
         return budget.saturating_sub(ELASTIC_STEP).max(floor).min(budget);

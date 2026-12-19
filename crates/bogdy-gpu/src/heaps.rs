@@ -26,9 +26,9 @@
 //!
 //! A piece may also be taken with no buffer in it ([`Tiles`]): the memory
 //! that tiles of a reserved buffer are mapped to, ray tracing's structure
-//! memory and positions' pool (`crate::sparse`), whose takers write every
-//! byte before it is read too. Those two never move and lie in small card
-//! heaps of their own ([`Kind::CardTilesFixed`], [`FIXED_TILE_HEAP`]).
+//! memory and positions' pool, and streamed geometry (`crate::sparse`).
+//! Their takers write every byte before it is read. Fixed chunks live apart
+//! from transient buffers in [`Kind::CardTilesFixed`] and [`Kind::CardGeometryTiles`].
 //!
 //! **Heaps go back.** A piece is taken from the fullest heap that has room
 //! for it, so that pieces gather in few heaps and the others empty. A heap
@@ -78,6 +78,13 @@ const SPARE_IDLE_MS: u64 = 5_000;
 /// free, about 90 MB back to the texture streamer, fps unchanged (#5692).
 const FIXED_TILE_HEAP: u64 = 4 << 20;
 
+/// The sparse chunk size used by `crate::pieces`.
+const GEOMETRY_CHUNK: u64 = crate::pieces::CHUNK;
+
+fn geometry_heap_size(tight: bool) -> u64 {
+    GEOMETRY_CHUNK * if tight { 4 } else { 8 }
+}
+
 /// Where a buffer's memory is and how it is reached.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(usize)]
@@ -96,17 +103,20 @@ pub(crate) enum Kind {
     /// of [`FIXED_TILE_HEAP`] apart from the buffers a frame makes (upstream
     /// #5692). Chosen by [`tiles`] only; callers ask for [`Kind::Card`].
     CardTilesFixed = 4,
+    /// Streamed geometry chunks must not pin the frame's buffer heaps.
+    CardGeometryTiles = 5,
 }
 
 /// How many [`Kind`]s there are.
-const KINDS: usize = 5;
+const KINDS: usize = 6;
+const CARD_KINDS: [Kind; 3] = [Kind::Card, Kind::CardTilesFixed, Kind::CardGeometryTiles];
 
 /// A heap's size on a card with under [`SMALL_CARD`] of its own memory. A
 /// heap goes back only when every piece of it is free, and the buffers a
-/// frame makes come and go a few megabytes at a time: half the size lets a
-/// heap empty sooner, and the spare kept empty is half as large.
-/// (upstream PR #5691.)
-const SMALL_CARD_HEAP: u64 = 64 << 20;
+/// frame makes come and go a few megabytes at a time. Use the smallest
+/// heap that still fits [`MOST`] to let a heap empty sooner.
+/// (LarpCity PR #5691.)
+const SMALL_CARD_HEAP: u64 = 32 << 20;
 const SMALL_CARD: u64 = 10 << 30;
 
 /// The heap size for a card of `dedicated` bytes of its own memory (0:
@@ -143,8 +153,10 @@ fn card_heap_override(raw: &str) -> Option<u64> {
 fn selected_heap_size(kind: Kind, automatic: impl FnOnce() -> u64, card: Option<u64>) -> u64 {
     match kind {
         Kind::CardTilesFixed => FIXED_TILE_HEAP,
+        Kind::CardGeometryTiles => geometry_heap_size(automatic() <= SMALL_CARD_HEAP),
         Kind::Card => card.unwrap_or_else(automatic),
-        Kind::Upload | Kind::ReadBack | Kind::Shared => automatic(),
+        // Preserve system memory heap sizing and the upload refill window.
+        Kind::Upload | Kind::ReadBack | Kind::Shared => automatic().max(64 << 20),
     }
 }
 
@@ -175,7 +187,7 @@ impl Kind {
 
     /// Whether its heaps are in the card's own memory.
     fn on_card(self) -> bool {
-        matches!(self, Kind::Card | Kind::CardTilesFixed)
+        matches!(self, Kind::Card | Kind::CardTilesFixed | Kind::CardGeometryTiles)
     }
 }
 
@@ -243,8 +255,8 @@ fn pools() -> std::sync::MutexGuard<'static, [Pool; KINDS]> {
     POOLS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-// Adapted from iPixzl/bogdy's upload burst handling. Keep BOGDY's
-// five independent heap kinds, variable sizes and card pressure policy.
+// Adapted from iPixzl/larp's upload burst handling. Keep VODKA's
+// independent heap kinds, variable sizes and card pressure policy.
 static GROWTH: [Mutex<()>; KINDS] = [const { Mutex::new(()) }; KINDS];
 // Foreground uploads and the speculative worker share one bounded gate.
 // It is independent of the texture arena, which itself needs upload heaps.
@@ -500,7 +512,7 @@ fn grow(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
     let desc = D3D12_HEAP_DESC {
         SizeInBytes: size,
         Properties: match kind {
-            Kind::Card | Kind::CardTilesFixed => {
+            Kind::Card | Kind::CardTilesFixed | Kind::CardGeometryTiles => {
                 D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() }
             }
             Kind::Upload => D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_UPLOAD, ..Default::default() },

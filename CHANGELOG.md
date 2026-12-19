@@ -4,6 +4,11 @@ All notable changes to VIctory Bogdy. Credits for the programs this one is based
 ported code, are in [NOTICE.md](NOTICE.md); their own history stays in their repositories and in this
 repository's Git history.
 
+## [2.4.0-vodka077-heaps] - 2026-12-19
+
+### Changed
+- VODKA 0.7.7 VRAM wave production code merged for heaps.rs (Kind::CardGeometryTiles dedicated 16 MiB heaps, CARD_KINDS, SMALL_CARD_HEAP 32 MiB, system heaps min 64 MiB) and pager.rs (bounded refusal backoff, elastic shrink), keeping bogdy's own test modules (upstream tests depend on upstream-only Heap/POOLS/WARM_* internals).
+
 ## [2.4.0-vodka077-vram] - 2026-12-19
 
 ### Changed
