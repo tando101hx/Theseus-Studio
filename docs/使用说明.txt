@@ -83,3 +83,16 @@ F9 性能面板 / F10 画面设置 / F2 修改器（需开启插件）；修改�
   * 构建：GNU/MSVC 导出表恢复（D3D12SDKVersion/Path + bogdy_engine_menu_open/bogdy_menu_hold）。
 - 说明：1.x 的 hudless 捕获、FSR FG 代理、常驻优先级、复制堆、空绘制跳过、提前 mip 录制、手柄重映射、DualSense USB-HID 细节/蓝牙震动、dstorage 预取、菜单 fov/中文覆盖、shader bary_gs 依赖 0.8.0 已重写的旧内部接口，未回灌；0.8.0 自带对应子系统实现。
 - 验证：cargo check --locked --profile amd --workspace 通过；单测 core 37/37、game 92/92、hle 583/583、shader 302/302 + key 12/12。引擎 x86-64-v3、去 debug 段，SHA-256 8bb70df0…2c62。
+
+--- 2.0 追加（2026-12-19）：可调震动 + 新启动器 ---
+- 可调震动（DualSense）：
+  * 震动增益 `haptics_gain_db`（-24..+24 dB，默认 8 dB，对应 BOGDY_HAPTICS_GAIN_DB），F10「Theseus」页与启动器「控制器」里可直接调，实时生效。
+  * 左右扳机强度独立：`ds_strength_left` / `ds_strength_right`（strong/medium/weak/off），真正接到 playstation.rs 的左右触发器，实时生效。
+  * 启动器新增三个控件：Haptics strength(dB)、Left trigger strength、Right trigger strength。
+- 新启动器 Theseus-Launcher.exe（Tauri 2，移植自 VODKA 0.8.0 启动器）：
+  * 全中文界面（跟随系统/可切换）、主题与调色板、MOD 管理页（支持 mods 目录/安装/启停）、存档页、日志页、硬件检查、键位页、配置文件档位。
+  * 品牌与路径全部改为 Theseus：核心 `Theseus-Engine.exe`、环境变量 `BOGDY_*`（59 个变量中 55 个已与引擎一一对应，其余为 Linux 内部变量）、更新源指向 tando101hx/Theseus-Studio。
+  * 排版做了小幅差异化：THESEUS 字标加 STUDIO 副标与强调下划线、圆角导航胶囊、顶栏收窄并加分隔线（不照搬 VODKA 外观）。
+  * 便携模式：`G:/GTA/Theseus/launcher-config.json` 与 `theseus-portable.txt` 已预置，数据/缓存/游戏目录自动对准。
+- 验证：引擎 `cargo check --profile amd` 全通过；game 92/92、hle 584/584 单测通过；启动器前端 339/339 测试通过、tsc 通过、vite build 通过；GNU 工具链 release 构建成功。
+- 部署哈希：引擎 798adecf…58e，启动器 3eaa4bab…72ab。
