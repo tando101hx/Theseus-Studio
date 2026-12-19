@@ -57,3 +57,6 @@ F9 性能面板 / F10 画面设置 / F2 修改器（需开启插件）；修改�
 - 启动器「预热并行线程数」传给 prepare 的 --jobs 已被引擎接受（修复退出码 2）。
 - RT 首帧保护：完整 TLAS 重建只有在经历过 >30 帧无 trace（加载）后才重新 hold；过场动画切镜头不再重新 hold，消除闪一下的小光点。
 - target-cpu=native（i7-12700KF；AVX2）。
+
+--- v1.7 (2026-12-19) ---
+- 修复 v1.6 在部分 CPU 上「预热异常结束，退出码 -1073741795 (0xC000001D 非法指令)」：v1.6 用 target-cpu=native（i7-12700KF）编译，带入了 AVX-VNNI (vpdpwssd) 与 AVX-512 指令；AMD Zen 4（如 Ryzen 5 7500F）及更老的 CPU 不支持 → 直接崩。改为 x86-64-v3（AVX2+FMA+BMI2，Haswell/Zen1 及以上），不再静态使用 AVX-VNNI/AVX-512。

@@ -4,6 +4,11 @@ All notable changes to VIctory Bogdy. Credits for the programs this one is based
 ported code, are in [NOTICE.md](NOTICE.md); their own history stays in their repositories and in this
 repository's Git history.
 
+## [1.7] - 2026-12-19
+
+### Fixed
+- Rebuilt with -C target-cpu=x86-64-v3 instead of 	arget-cpu=native: the 1.6 native (i7-12700KF / Alder Lake) build statically used AVX-VNNI (pdpwssd) and AVX-512, causing 0xC000001D (STATUS_ILLEGAL_INSTRUCTION, prepare exit -1073741795) on Zen 4 (Ryzen 5 7500F) and older CPUs.
+
 ## [2.4.0-vodka077-ownedslab] - 2026-12-19
 
 ### Changed
