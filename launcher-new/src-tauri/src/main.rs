@@ -944,9 +944,9 @@ fn setup_launcher(app: &AppHandle) -> Result<()> {
 }
 
 fn main() {
-    // Before any DLL load: never pick up game mod proxies beside the launcher.
-    #[cfg(windows)]
-    platform::dll_search::restrict();
+    // Theseus 2.2: the System32-only DLL search broke loading the bundled
+    // WebView2Loader.dll on this GNU build, so the launcher would not open.
+    // Keep the normal search; the launcher folder has no mod proxy DLLs.
     // The narrow elevated helper of PC Setup, before any window or
     // single-instance forwarding.
     #[cfg(windows)]

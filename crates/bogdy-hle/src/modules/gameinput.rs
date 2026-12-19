@@ -32,9 +32,12 @@ use super::xgameruntime::{HRESULT, S_OK};
 use crate::{HleExport, HleModule};
 
 mod feedback;
+mod bt_haptics;
+mod ps5_drive;
 mod haptics;
 pub(crate) mod menumouse;
 pub mod mnk;
+pub(crate) mod padmap;
 pub mod playstation;
 mod ps5_trigger;
 pub(crate) mod sticks;
@@ -196,12 +199,46 @@ pub fn xinput_connected() -> bool {
 /// #1525/#1380/#1672). Call once the title is mapped, before it runs.
 /// Theseus 2.0: live DualSense haptics gain (dB) from the settings (F10/ini/launcher).
 pub fn set_haptics_gain_db(spec: Option<&str>) {
-    #[cfg(windows)]
-    {
-        haptics::set_gain_from_text(spec);
+    let db = spec.and_then(|v| v.trim().parse::<f32>().ok()).filter(|db| db.is_finite());
+    if let Some(db) = db {
+        haptics::set_gain_db(db);
     }
-    #[cfg(not(windows))]
-    let _ = spec;
+}
+
+/// Theseus 2.2: DualSense haptics on/off live (F10). `false` switches the
+/// haptics player off, `true` on when the hooks allow.
+pub fn set_haptics_live(on: bool) -> bool {
+    haptics::set_live_mode(if on { "1" } else { "0" })
+}
+
+/// Theseus 2.2: DualSense adaptive triggers live from F10's on/off/auto word.
+pub fn set_triggers_live(word: &str) {
+    playstation::set_live_trigger_enabled(word);
+}
+
+/// Theseus 2.2: DualSense lightbar live from F10 (`dynamic`/colour words).
+pub fn set_lightbar_live(word: Option<&str>) {
+    playstation::set_live_lightbar_spec(word);
+}
+
+/// Theseus 2.2: re-read the gamepad remaps after an F10 change.
+pub fn reload_padmap() {
+    padmap::reload();
+}
+
+/// Theseus 2.2: the pad speaker on or off (`1`/`0`), live from F10.
+pub fn set_ds_speaker(mode: &str) {
+    haptics::set_speaker(mode);
+}
+
+/// Theseus 2.2: the pad speaker's gain in dB, live.
+pub fn set_ds_speaker_gain_db(db: f32) {
+    haptics::set_speaker_gain_db(db);
+}
+
+/// Theseus 2.2: the police radio through the pad speaker, live.
+pub fn set_ds_police_radio(on: &str) {
+    haptics::set_police_radio(on);
 }
 
 /// Theseus 2.0: live left-trigger effect strength (`strong`/`medium`/`weak`/`off`).
@@ -2021,6 +2058,11 @@ impl Hub {
             }
             bogdy_gpu::framewarp::record_stick(pad.right_x, pad.right_y);
             pad
+        });
+        // The gamepad remaps (`padmap`, VICTORY_PAD_*): after the menu, which reads the buttons as they are.
+        let pad = pad.map(|mut p| {
+            padmap::apply(&mut p);
+            p
         });
         let events = self.state().poll(&self.devices, pad, pad_pressed, keys);
         if was_open != mnk::menu_open() {

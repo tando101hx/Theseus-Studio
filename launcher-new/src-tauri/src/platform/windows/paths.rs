@@ -59,14 +59,27 @@ pub fn initial(base: &Path) -> Config {
             PathBuf::new()
         }
     });
+    // Theseus 2.2: an install with Theseus-Engine.exe beside the launcher is
+    // self-contained: data, cache and bindings default beside the launcher, not
+    // in another machine's folder or the app-data directory.
+    let portable = beside.filter(|dir| dir.join("Theseus-Engine.exe").is_file());
     let data_dir = from_env("BOGDY_DATA_DIR")
+        .or_else(|| portable.map(|dir| dir.join("data")))
         .or_else(|| existing_subdir(&game_dir, "data"))
         .or_else(|| beside.and_then(|dir| existing_subdir(dir, "data")))
         .unwrap_or_else(|| base.join("data"));
-    // A portable install keeps its cache beside the launcher (#709).
     let cache_dir = from_env("BOGDY_CACHE_DIR")
+        .or_else(|| portable.map(|dir| dir.join("cache")))
         .or_else(|| beside.and_then(|dir| existing_subdir(dir, "cache")))
         .unwrap_or_else(|| base.join("cache"));
+    let bindings = if bindings.as_os_str().is_empty() {
+        portable.map(|dir| dir.join("bindings.ini")).filter(|file| file.is_file()).unwrap_or_default()
+    } else {
+        bindings
+    };
+    let shader_replace = from_env("BOGDY_SHADER_REPLACE")
+        .or_else(|| portable.map(|dir| dir.join("shader-replace")).filter(|dir| dir.is_dir()))
+        .unwrap_or_default();
     Config {
         paths: Paths {
             game_dir,
@@ -74,7 +87,7 @@ pub fn initial(base: &Path) -> Config {
             data_dir,
             bindings,
             cache_dir,
-            shader_replace: from_env("BOGDY_SHADER_REPLACE").unwrap_or_default(),
+            shader_replace,
             mods_dir: PathBuf::new(),
         },
         ..Config::default()
@@ -118,18 +131,14 @@ pub(crate) fn base_dir(
     launcher: &Path,
     fallback: impl FnOnce() -> anyhow::Result<PathBuf>,
 ) -> anyhow::Result<PathBuf> {
-    use crate::{portable_directory, use_legacy_directory};
-    let legacy = Path::new("F:/UserData/theseus-launcher");
-    let portable = launcher.parent().map(Path::to_owned)
-        .filter(|dir| portable_directory(dir));
-    let base = if let Some(dir) = portable {
-        dir
-    } else if use_legacy_directory(legacy, cfg!(debug_assertions)) {
-        legacy.to_owned()
-    } else {
-        fallback()?
-    };
-    Ok(base)
+    use crate::portable_directory;
+    // Theseus 2.2: no developer-specific legacy drive. A portable install keeps
+    // its files beside the launcher; every other install uses the per-user app
+    // config directory.
+    if let Some(dir) = launcher.parent().map(Path::to_owned).filter(|dir| portable_directory(dir)) {
+        return Ok(dir);
+    }
+    fallback()
 }
 
 pub(crate) fn shader_dir(root: &Path) -> Option<PathBuf> {

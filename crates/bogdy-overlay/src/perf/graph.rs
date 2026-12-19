@@ -88,8 +88,8 @@ fn cap(points: &[Point], spike: &Spike, base: f32) -> Vec<Point> {
 
 fn caption(c: &mut Canvas, t: &Theme, r: Rect, view: &PerfView) {
     let y = r.y + CAPTION - ROW / 2.0;
-    let label = if view.frame_generation.is_some() { "Real frame time" } else { "Frame time" };
-    let start = left(c, r.x + PAD, y, label, LABEL, t.muted);
+    let label: String = crate::text::localize(if view.frame_generation.is_some() { "Real frame time" } else { "Frame time" });
+    let start = left(c, r.x + PAD, y, &label, LABEL, t.muted);
     let mut end = r.right() - PAD;
     if view.full.is_none() {
         if let Some(lows) = view.lows {
@@ -116,7 +116,7 @@ pub(super) fn draw(c: &mut Canvas, t: &Theme, r: Rect, view: &PerfView) {
     let y = |v: f32| (plot.bottom() - (f64::from(v) / top) as f32 * plot.height).clamp(plot.y, plot.bottom());
     if view.full.is_some() {
         let mut previous = plot.bottom() - 11.0;
-        right(c, plot.x - 6.0, previous, "ms", STYLE, t.muted);
+        right(c, plot.x - 6.0, previous, crate::text::localize("ms").as_str(), STYLE, t.muted);
         for (time, label) in [(16.7, "17"), (33.3, "33")] {
             let y = y(time);
             if previous - y >= 14.0 {

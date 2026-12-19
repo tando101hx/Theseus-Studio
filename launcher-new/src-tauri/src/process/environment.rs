@@ -542,6 +542,12 @@ fn build_for_adapter(
     if !launch.game_language.is_empty() && launch.game_language != "auto" {
         child.env("BOGDY_GAME_LANGUAGE", &launch.game_language);
     }
+    // Theseus 2.2: the engine's F9/F10/notices follow the launcher's language.
+    match config.language.as_str() {
+        "zh-CN" => { child.env("BOGDY_LANGUAGE", "zh-CN"); }
+        "en" => { child.env("BOGDY_LANGUAGE", "en"); }
+        _ => { child.env_remove("BOGDY_LANGUAGE"); }
+    }
     if !launch.allow_tearing {
         child.env("BOGDY_NO_TEARING", "1");
     }

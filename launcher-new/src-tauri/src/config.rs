@@ -337,7 +337,28 @@ impl Config {
                 let beside = env::current_exe()
                     .ok()
                     .and_then(|exe| exe.parent().map(Path::to_owned));
-                let mut dirty = crate::platform::migrate_core(&mut config.paths, beside.as_deref());
+                // Theseus 2.2: a config copied from another machine (or written by
+                // an old build with the author's paths) must not point saves or
+                // cache at folders that are not here. Rebuild the path defaults
+                // for this launcher while keeping the player's launch/theme options.
+                let fresh = Config::initial(base);
+                let foreign_dir = |path: &Path| {
+                    cfg!(windows)
+                        && !path.as_os_str().is_empty()
+                        && path.is_absolute()
+                        && !path.exists()
+                        && path.parent().is_some_and(|parent| !parent.exists())
+                };
+                let foreign = foreign_dir(&config.paths.data_dir)
+                    || foreign_dir(&config.paths.cache_dir)
+                    || foreign_dir(&config.paths.game_dir)
+                    || (!config.paths.engine_exe.as_os_str().is_empty() && !config.paths.engine_exe.is_file());
+                let mut dirty = false;
+                if foreign {
+                    config.paths = fresh.paths.clone();
+                    dirty = true;
+                }
+                dirty |= crate::platform::migrate_core(&mut config.paths, beside.as_deref());
                 let workers = config.launch.subrender_workers;
                 if workers != 0 && !(5..=8).contains(&workers) {
                     config.launch.subrender_workers = workers.clamp(5, 8);

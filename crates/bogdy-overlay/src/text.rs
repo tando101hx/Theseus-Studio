@@ -339,6 +339,12 @@ pub fn localize(text: &str) -> String {
     }
     let t = match text {
         "FPS" => "帧率",
+        "Close" => "关闭",
+        "VRAM in use" => "已用显存",
+        "ms" => "毫秒",
+        "of" => "/",
+        "GB" => "GB",
+        "to" => "→",
         "real FPS" => "实际帧率",
         "Frame time" => "帧时间",
         "Real frame time" => "实际帧时间",
@@ -518,4 +524,79 @@ mod tests {
         assert_ne!(render("←"), render("→"));
         assert_ne!(render("→"), render("?"));
     }
+}
+
+
+/// Simplified Chinese for the advisor's limiter headlines, tips and warning
+/// banners (see [`crate::zh_phrase`]).
+pub fn localize_advisor(text: &str) -> String {
+    if !crate::chinese() {
+        return text.to_owned();
+    }
+    let fixed = |s: &str| -> Option<&'static str> {
+        Some(match s {
+            "VRAM is full" => "显存已满",
+            "VRAM nearly full" => "显存接近满载",
+            "System memory is low" => "内存不足",
+            "Shared GPU memory is low" => "共享显存不足",
+            "Preparing shaders" => "正在准备着色器",
+            "Stutters should ease when this finishes" => "完成后卡顿应会缓解",
+            "GPU is the limit" => "GPU 是瓶颈",
+            "CPU is the limit" => "CPU 是瓶颈",
+            "Raise the frame rate limit in F10" => "在 F10 中提高帧率上限",
+            "F10 has no higher frame rate limit" => "F10 没有更高的帧率上限",
+            "Close background apps" => "关闭后台程序",
+            "Close background apps. Lower graphics won't help" => "关闭后台程序，降低画质也帮不上忙",
+            "Turn on upscaling" => "开启超分辨率",
+            "Turn on upscaling, then frame generation" => "开启超分辨率，然后再开启帧生成",
+            "Turn on frame generation" => "开启帧生成",
+            "Turn on frame generation. Lower graphics won't help" => "开启帧生成，降低画质也帮不上忙",
+            "Turn on frame generation or lower the upscaling mode" => "开启帧生成或降低超分辨率模式",
+            "Turn off Neural Rendering or lower the upscaling mode" => "关闭神经渲染或降低超分辨率模式",
+            "Lower the upscaling mode" => "降低超分辨率模式",
+            "Turn off Neural Rendering or lower the texture quality" => "关闭神经渲染或降低纹理质量",
+            "Turn off Ray Reconstruction or lower the texture quality" => "关闭光线重建或降低纹理质量",
+            "Turn on upscaling or lower the texture quality" => "开启超分辨率或降低纹理质量",
+            "Lower the texture quality or upscaling mode" => "降低纹理质量或超分辨率模式",
+            "The game may stutter or crash. Close background apps or free up disk space." => "游戏可能卡顿或崩溃，请关闭后台程序或腾出磁盘空间。",
+            "The game may stutter or crash. Close background apps." => "游戏可能卡顿或崩溃，请关闭后台程序。",
+            "The game may stutter or show objects late until the shaders are ready." => "着色器就绪前，游戏可能卡顿或物体延迟出现。",
+            "Settings" => "设置",
+            "Dismiss" => "关闭提示",
+            _ => return None,
+        })
+    };
+    if let Some(t) = fixed(text) {
+        return t.to_owned();
+    }
+    for (en, zh) in [
+        ("Capped at ", "帧率上限 "),
+        ("VRAM nearly full, ", "显存接近满载，"),
+        ("Shared GPU memory nearly full, ", "共享显存接近满载，"),
+        ("System memory is low, ", "内存不足，"),
+        ("Preparing shaders, ", "正在准备着色器，"),
+        ("% busy", "% 占用"),
+        ("GB left", "GB 剩余"),
+        (" left", " 剩余"),
+    ] {
+        if let Some(rest) = text.strip_prefix(en) {
+            return format!("{zh}{rest}");
+        }
+        if let Some(rest) = text.strip_suffix(en) {
+            return format!("{rest}{zh}");
+        }
+    }
+    if let Some(idx) = text.find("% busy") {
+        return format!("{}% 占用", &text[..idx]);
+    }
+    if let Some(rest) = text.strip_prefix("GPU ") {
+        if let Some(percent) = rest.strip_suffix("% busy") {
+            return format!("GPU {percent}% 占用");
+        }
+    }
+    if let Some(rest) = text.strip_prefix("FPS drops, stutters and blurry textures are likely. ") {
+        let tip = rest.strip_suffix('.').unwrap_or(rest);
+        return format!("可能出现掉帧、卡顿和纹理模糊。{}。", localize_advisor(tip));
+    }
+    text.to_owned()
 }

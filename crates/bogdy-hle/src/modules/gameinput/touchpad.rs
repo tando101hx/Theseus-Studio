@@ -19,7 +19,7 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use super::playstation::Sony;
-use super::{DOWN, LEFT, RIGHT, UP};
+use super::{DOWN, LEFT, MENU, RIGHT, UP, VIEW};
 
 /// Touchpad surface dimensions in raw HID counts (`hid-playstation.c`).
 pub(super) const DS_WIDTH: u16 = 1920;
@@ -910,4 +910,60 @@ mod tests {
         assert_eq!(out_menu.map_pan, [0.0, 0.0]);
         assert_eq!(out_menu.map_zoom, 0);
     }
+}
+
+
+/// The pad touchpad's live state, the caller keeps one and calls `touch_apply`
+/// per report: the tracker's gestures and a d-pad pulse a swipe holds.
+#[derive(Debug, Default)]
+pub(super) struct Touch {
+    tracker: TouchpadTracker,
+    pulse: Option<(u32, Instant)>,
+}
+
+impl Touch {
+    /// Forgets the gestures under way (the pad went silent or away).
+    pub(super) fn reset(&mut self) {
+        self.tracker.reset();
+        self.pulse = None;
+    }
+
+    /// Whether a swipe's d-pad pulse is still held.
+    pub(super) fn pulse_active(&self) -> bool {
+        self.pulse.is_some()
+    }
+}
+
+/// One sample of the pad's touchpad on the 2.x tracker: returns the pad's
+/// buttons with the split-click change and a swipe's d-pad pulse. Map pan and
+/// pinch go to the menu mouse's gesture queue while the map is open (the
+/// caller checks `map_active`). `None` when the mode is off.
+pub(super) fn touch_apply(
+    touch: &mut Touch,
+    mode: TouchpadMode,
+    packets: &TouchPackets,
+    click_held: bool,
+    create_held: bool,
+    buttons: u32,
+    now: Instant,
+) -> (u32, Option<u32>, Option<(f32, f32, i32)>) {
+    if mode == TouchpadMode::Off {
+        return (buttons, None, None);
+    }
+    let out = touch.tracker.update(mode, packets, click_held, crate::mouselook::map_active(), false, now);
+    let mut buttons = buttons;
+    if out.click_as_menu && !create_held {
+        buttons = (buttons & !VIEW) | MENU;
+    } else if out.click_as_menu && create_held {
+        buttons |= MENU;
+    }
+    if out.clear_pulse {
+        touch.pulse = None;
+    }
+    if out.pulse_buttons != 0 {
+        touch.pulse = Some((out.pulse_buttons, now + PULSE_DURATION));
+    }
+    let pulse = touch.pulse.and_then(|(bits, until)| (now < until).then_some(bits));
+    let map = (out.map_pan != [0.0, 0.0] || out.map_zoom != 0).then_some((out.map_pan[0], out.map_pan[1], out.map_zoom));
+    (buttons, pulse, map)
 }

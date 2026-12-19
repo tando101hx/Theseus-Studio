@@ -1420,8 +1420,9 @@ unsafe extern "C" fn map_cam_returned(rax: u64, slot: *mut u64) {
     if unsafe { ((cam + 0x450) as *const u32).read_unaligned() } != 0 {
         return;
     }
-    let drag = mm::take_drag();
-    let wheel = mm::take_zoom_wheel();
+    let (pad_drag, pad_zoom) = mm::take_pad_move();
+    let drag = mm::take_drag().or(pad_drag);
+    let wheel = mm::take_zoom_wheel() + pad_zoom;
     let follow = mm::map_cursor_active();
     if !follow && drag.is_none() && wheel == 0 {
         return;

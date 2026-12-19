@@ -2,7 +2,6 @@ pub(crate) mod lease;
 pub(crate) mod instance;
 pub(crate) mod shortcut;
 mod desktop;
-pub(crate) mod dll_search;
 pub(crate) use desktop::{open, startup_error};
 pub(crate) mod checks;
 mod approval;

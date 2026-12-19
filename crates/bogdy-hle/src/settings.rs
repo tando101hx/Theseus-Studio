@@ -451,8 +451,24 @@ fn ours(def: &Setting, value: Option<f64>) {
                     crate::modules::gameinput::set_haptics_gain_db(text.as_deref());
                 }
                 Switch::DsTriggers | Switch::DsHaptics | Switch::DsLightbar => {
-                    // Theseus 2.0: the pad-side switches are read once at startup by
-                    // the DualSense module; expose the current value for the F10 row.
+                    // Theseus 2.2: apply the DualSense toggles live where the
+                    // restored 2.0 module offers it.
+                    let word = bogdy_core::switches::var(switch.var());
+                    match switch {
+                        Switch::DsHaptics => {
+                            let on = word.as_deref().map(str::trim).is_some_and(|w| {
+                                w.eq_ignore_ascii_case("on") || w == "1" || w.eq_ignore_ascii_case("true")
+                            });
+                            if crate::modules::gameinput::set_haptics_live(on) {}
+                        }
+                        Switch::DsTriggers => crate::modules::gameinput::set_triggers_live(
+                            word.as_deref().unwrap_or("on"),
+                        ),
+                        Switch::DsLightbar => crate::modules::gameinput::set_lightbar_live(
+                            word.as_deref(),
+                        ),
+                        _ => {}
+                    }
                 }
                 Switch::DsStrengthLeft => {
                     let text = bogdy_core::switches::var(switch.var());
@@ -466,7 +482,8 @@ fn ours(def: &Setting, value: Option<f64>) {
                 // through the switch, nothing to push.
                 Switch::Exposure | Switch::HostRt | Switch::Ultrawide | Switch::WeatherFix | Switch::SkipIntro
                 | Switch::FsrVersion | Switch::FsrHudless | Switch::Anisotropy | Switch::DlssPreset
-                | Switch::NvapiCvv | Switch::Vsync | Switch::PadButton(_) => {}
+                | Switch::NvapiCvv | Switch::Vsync => {}
+                Switch::PadButton(_) => crate::modules::gameinput::reload_padmap(),
                 Switch::Language => {}
             }
         }
@@ -711,6 +728,13 @@ fn options(path: &Path, file: &file::File) -> Vec<Opt> {
             );
             continue;
         };
+        // Theseus 2.2: the experimental dynamic-weather fix breaks clouds
+        // and flashes the sky on this title build; ignore its switch.
+        if o.def.key == "weather_fix" {
+            o.wanted = None;
+            o.env = None;
+            continue;
+        }
         if o.def.at_launch() {
             // Not read from the file; `default` there asks for nothing.
             if !e.value.eq_ignore_ascii_case("default") {
@@ -737,6 +761,12 @@ fn options(path: &Path, file: &file::File) -> Vec<Opt> {
         }
     }
     for o in &mut opts {
+        if o.def.key == "weather_fix" {
+            o.wanted = None;
+            o.env = None;
+            o.running = None;
+            continue;
+        }
         o.running = o.wanted;
     }
     opts

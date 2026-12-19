@@ -21,6 +21,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging as wm;
 
 use super::{A, B, DOWN, KeyState, LEFT_SHOULDER, PadState, RIGHT_SHOULDER, UP, X};
 
+
 /// What the mouse is for now.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum UiMode {
@@ -575,4 +576,40 @@ mod tests {
         assert!(!map_cursor_active());
         assert_eq!(ZOOM_WHEEL.load(Ordering::Relaxed), 0);
     }
+}
+
+
+// The HID thread only publishes normalized gestures. The map camera consumes
+// them (`mouselook`), without synthesizing mouse clicks or changing prompt type.
+static PAD_MOVE: Mutex<([f32; 2], i32)> = Mutex::new(([0.0; 2], 0));
+
+/// Adds a touchpad swipe/pinch delta (normalized pan, zoom wheel units).
+pub(super) fn pad_map_move(pan: [f32; 2], zoom: i32) {
+    if !pan.iter().all(|v| v.is_finite()) { return; }
+    let mut pending = lock(&PAD_MOVE);
+    for (value, delta) in pending.0.iter_mut().zip(pan) {
+        *value = (*value + delta).clamp(-0.95, 0.95);
+    }
+    pending.1 = pending.1.saturating_add(zoom).clamp(-960, 960);
+}
+
+/// Takes the accumulated gesture as a drag step and zoom, if any.
+pub(crate) fn take_pad_move() -> (Option<DragStep>, i32) {
+    let ([x,y], zoom) = std::mem::take(&mut *lock(&PAD_MOVE));
+    let drag = (x != 0.0 || y != 0.0).then_some(DragStep {
+        prev_norm: [0.5 - x * 0.5, 0.5 - y * 0.5],
+        cur_norm: [0.5 + x * 0.5, 0.5 + y * 0.5],
+        dx_px: (x * 3840.).round() as i32, dy_px: (y * 2160.).round() as i32,
+    });
+    (drag, zoom)
+}
+
+#[test]
+fn gestures_accumulate_and_are_consumed_once() {
+    pad_map_move([0.125, -0.125], 60);
+    pad_map_move([0.125, 0.0], 60);
+    let (drag,z) = take_pad_move();
+    let d = drag.unwrap();
+    assert_eq!((d.cur_norm[0]-d.prev_norm[0],d.cur_norm[1]-d.prev_norm[1],z),(0.25,-0.125,120));
+    assert_eq!(take_pad_move(),(None,0));
 }

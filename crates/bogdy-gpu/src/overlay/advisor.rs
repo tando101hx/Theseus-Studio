@@ -613,7 +613,12 @@ impl Diagnosis {
                 ("CPU is the limit".into(), Some(format!("GPU {busy:.0}% busy")), tip)
             }
         };
-        Some(Limiter { headline, figure, tip: Some(tip.into()), urgent: self.is_memory() })
+        Some(Limiter {
+            headline: bogdy_overlay::zh_phrase(&headline),
+            figure: figure.as_deref().map(bogdy_overlay::zh_phrase),
+            tip: Some(bogdy_overlay::zh_phrase(tip).into()),
+            urgent: self.is_memory(),
+        })
     }
 
     /// A memory problem: the performance panel shows it even when small.
@@ -833,10 +838,14 @@ impl Cause {
             ),
         };
         let keys = vec![
-            KeyHint { keys: vec!["F10".into()], action: "Settings".into() },
-            KeyHint { keys: vec![DISMISS_KEY.into()], action: "Dismiss".into() },
+            KeyHint { keys: vec!["F10".into()], action: bogdy_overlay::zh_phrase("Settings") },
+            KeyHint { keys: vec![DISMISS_KEY.into()], action: bogdy_overlay::zh_phrase("Dismiss") },
         ];
-        Notice::Warning { headline, detail, keys }
+        Notice::Warning {
+            headline: bogdy_overlay::zh_phrase(&headline),
+            detail: bogdy_overlay::zh_phrase(&detail),
+            keys,
+        }
     }
 }
 

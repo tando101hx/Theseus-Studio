@@ -8,8 +8,13 @@
 //! One step a line, `#` starts a comment:
 //!
 //! ```text
-//! <when> <what>
+//! <when> [every <seconds>s] [until <when>] <what>
 //! <when>: <seconds>s since the process started | f<frame> (frames begun)
+//!         | world[+<seconds>s]: after the game first drew its world (a
+//!           one-second sample averaging 500 or more draws per frame,
+//!           including cutscenes). This is a heuristic.
+//! every:  the step happens again that long after each time, until the
+//!         `until` moment comes (or for ever)
 //! <what>: press <button> [<ms>]   down, held <ms> (150), up
 //!         down <button> | up <button>
 //!         stick <l|r> <x> <y>     -1 to 1, up positive; held until the
@@ -19,15 +24,15 @@
 //!
 //! Buttons: A, B, X, Y, MENU, VIEW, UP, DOWN, LEFT, RIGHT, LEFT_SHOULDER,
 //! RIGHT_SHOULDER, LEFT_STICK, RIGHT_STICK (any case). Each step happens
-//! once, at the first poll at or after its moment; steps due at the same
+//! initially at the first poll at or after its moment; steps due at the same
 //! poll happen in file order. A bad line refuses the whole script.
 
 use std::fmt;
 use std::time::{Duration, Instant};
 
 use super::{
-    A, B, DOWN, LEFT, LEFT_SHOULDER, LEFT_STICK, MENU, PadState, RIGHT, RIGHT_SHOULDER,
-    RIGHT_STICK, Source, UP, VIEW, X, Y,
+    PadState, Source, A, B, DOWN, LEFT, LEFT_SHOULDER, LEFT_STICK, MENU, RIGHT, RIGHT_SHOULDER,
+    RIGHT_STICK, UP, VIEW, X, Y,
 };
 
 const BUTTONS: [(&str, u32); 14] = [
@@ -53,6 +58,8 @@ const PRESS: Duration = Duration::from_millis(150);
 enum When {
     Seconds(Duration),
     Frame(u64),
+    /// This long after the game first drew its world.
+    World(Duration),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -69,6 +76,10 @@ enum What {
 struct Step {
     when: When,
     what: What,
+    /// Again this long after each time.
+    every: Option<Duration>,
+    /// No more once this comes (before `when` too).
+    until: Option<When>,
 }
 
 fn button_name(bit: u32) -> &'static str {
@@ -76,7 +87,11 @@ fn button_name(bit: u32) -> &'static str {
 }
 
 fn side_name(side: usize) -> &'static str {
-    if side == 0 { "l" } else { "r" }
+    if side == 0 {
+        "l"
+    } else {
+        "r"
+    }
 }
 
 impl fmt::Display for What {
@@ -91,8 +106,27 @@ impl fmt::Display for What {
     }
 }
 
+/// `<seconds>s`, as a duration.
+fn seconds(word: &str) -> Option<Duration> {
+    word.strip_suffix('s')?
+        .parse::<f64>()
+        .ok()
+        .filter(|s| *s >= 0.0)
+        .and_then(|s| Duration::try_from_secs_f64(s).ok())
+}
+
 fn when(word: &str) -> Result<When, String> {
-    if let Some(frame) = word.strip_prefix('f') {
+    if let Some(after) = word.strip_prefix("world") {
+        match after.strip_prefix('+') {
+            None if after.is_empty() => Ok(When::World(Duration::ZERO)),
+            Some(s) => seconds(s)
+                .map(When::World)
+                .ok_or_else(|| format!("bad time after the world `{word}`")),
+            None => Err(format!(
+                "`{word}` is no time (`world` or `world+<seconds>s`)"
+            )),
+        }
+    } else if let Some(frame) = word.strip_prefix('f') {
         frame
             .parse()
             .map(When::Frame)
@@ -138,11 +172,11 @@ fn what(words: &[&str]) -> Result<What, String> {
         ["press", b] => What::Press(button(b)?, PRESS),
         ["press", b, ms] => {
             let ms = ms
-                .parse::<u64>()
+                .parse::<u32>()
                 .ok()
                 .filter(|&ms| ms > 0)
                 .ok_or_else(|| format!("`{ms}` is no hold in milliseconds"))?;
-            What::Press(button(b)?, Duration::from_millis(ms))
+            What::Press(button(b)?, Duration::from_millis(ms.into()))
         }
         ["down", b] => What::Down(button(b)?),
         ["up", b] => What::Up(button(b)?),
@@ -161,7 +195,31 @@ fn parse(text: &str) -> Result<Vec<Step>, (usize, String)> {
         let Some((first, rest)) = words.split_first() else {
             continue;
         };
-        let step = when(first).and_then(|when| what(rest).map(|what| Step { when, what }));
+        let step = when(first).and_then(|at| {
+            let (mut every, mut until, mut rest) = (None, None, rest);
+            loop {
+                match rest {
+                    ["every", period, more @ ..] if every.is_none() => {
+                        every =
+                            Some(seconds(period).filter(|p| !p.is_zero()).ok_or_else(|| {
+                                format!("`{period}` is no period (`<seconds>s`)")
+                            })?);
+                        rest = more;
+                    }
+                    ["until", end, more @ ..] if until.is_none() => {
+                        until = Some(when(end)?);
+                        rest = more;
+                    }
+                    _ => break,
+                }
+            }
+            what(rest).map(|what| Step {
+                when: at,
+                what,
+                every,
+                until,
+            })
+        });
         steps.push(step.map_err(|e| (i + 1, e))?);
     }
     Ok(steps)
@@ -171,6 +229,9 @@ fn parse(text: &str) -> Result<Vec<Step>, (usize, String)> {
 struct Scripted {
     host: Box<dyn Source>,
     started: Instant,
+    /// When the game first drew its world (`When::World`).
+    world: Option<Instant>,
+    sample: Option<(Instant, u64, u64)>,
     /// Steps still to happen, in file order.
     pending: Vec<Step>,
     buttons: u32,
@@ -178,6 +239,32 @@ struct Scripted {
     releases: Vec<(Instant, u32)>,
     sticks: [Option<(f32, f32)>; 2],
     triggers: [Option<f32>; 2],
+}
+
+/// Only scripts call this. A one-second average of at least 500 draws per
+/// frame is a world or cutscene estimate, never a specific UI prompt.
+fn world_window(previous: &mut Option<(Instant, u64, u64)>, now: Instant, frame: u64) -> bool {
+    if previous.is_some_and(|(at, _, _)| now.saturating_duration_since(at) < Duration::from_secs(1)) {
+        return false;
+    }
+    let draws = bogdy_gpu::frame::draw_count();
+    previous.replace((now, frame, draws)).is_some_and(|(_, first, before)| {
+        world_draws(frame.saturating_sub(first), draws.saturating_sub(before))
+    })
+}
+
+fn world_draws(frames: u64, draws: u64) -> bool {
+    frames > 0 && draws / frames >= 500
+}
+
+fn press(releases: &mut Vec<(Instant, u32)>, buttons: &mut u32, now: Instant, bit: u32, held: Duration) {
+    let Some(end) = now.checked_add(held) else { return };
+    *buttons |= bit;
+    if let Some((at, _)) = releases.iter_mut().find(|(_, b)| *b == bit) {
+        *at = (*at).max(end);
+    } else {
+        releases.push((end, bit));
+    }
 }
 
 impl Scripted {
@@ -198,12 +285,39 @@ impl Scripted {
         }
         let elapsed = now.saturating_duration_since(self.started);
         let frame = bogdy_gpu::frame::current();
-        let due = |s: &Step| match s.when {
+        if self.world.is_none() && world_window(&mut self.sample, now, frame) {
+            self.world = Some(now);
+            tracing::info!(
+                "input script: the world is drawn, frame {frame}, {:.1} s",
+                elapsed.as_secs_f64()
+            );
+        }
+        let world = self.world;
+        let come = |w: When| match w {
             When::Seconds(at) => elapsed >= at,
             When::Frame(at) => frame >= at,
+            When::World(after) => {
+                world.is_some_and(|t| t.checked_add(after).is_some_and(|at| now >= at))
+            }
         };
-        let (due, left): (Vec<Step>, Vec<Step>) =
-            std::mem::take(&mut self.pending).into_iter().partition(due);
+        let mut due = Vec::new();
+        let mut left = Vec::new();
+        for step in std::mem::take(&mut self.pending) {
+            if step.until.is_some_and(come) {
+                continue;
+            }
+            if !come(step.when) {
+                left.push(step);
+                continue;
+            }
+            due.push(step);
+            if let Some(period) = step.every {
+                left.push(Step {
+                    when: When::Seconds(elapsed.saturating_add(period)),
+                    ..step
+                });
+            }
+        }
         self.pending = left;
         for step in due {
             tracing::debug!(
@@ -213,11 +327,16 @@ impl Scripted {
             );
             match step.what {
                 What::Press(bit, held) => {
-                    self.buttons |= bit;
-                    self.releases.push((now + held, bit));
+                    press(&mut self.releases, &mut self.buttons, now, bit, held);
                 }
-                What::Down(bit) => self.buttons |= bit,
-                What::Up(bit) => self.buttons &= !bit,
+                What::Down(bit) | What::Up(bit) => {
+                    self.releases.retain(|&(_, b)| b != bit);
+                    if matches!(step.what, What::Down(_)) {
+                        self.buttons |= bit;
+                    } else {
+                        self.buttons &= !bit;
+                    }
+                }
                 What::Stick(s, x, y) => self.sticks[s] = (x != 0.0 || y != 0.0).then_some((x, y)),
                 What::Trigger(s, v) => self.triggers[s] = (v != 0.0).then_some(v),
             }
@@ -329,6 +448,8 @@ pub(super) fn wrap(host: Box<dyn Source>) -> Box<dyn Source> {
             Box::new(Scripted {
                 host,
                 started,
+                world: None,
+                sample: None,
                 pending: steps,
                 buttons: 0,
                 releases: Vec::new(),
@@ -340,5 +461,71 @@ pub(super) fn wrap(host: Box<dyn Source>) -> Box<dyn Source> {
             tracing::warn!(path = %path.display(), line, "input script: refused, none is played: {e}");
             host
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn world_steps_and_repeats_parse() {
+        let steps = parse(
+            "10s every 3s until world press A 200\nworld+2s down A # hold\nworld up A\nf30 press B\n",
+        )
+        .expect("parses");
+        assert_eq!(steps.len(), 4);
+        assert_eq!(steps[0].when, When::Seconds(Duration::from_secs(10)));
+        assert_eq!(steps[0].every, Some(Duration::from_secs(3)));
+        assert_eq!(steps[0].until, Some(When::World(Duration::ZERO)));
+        assert_eq!(steps[0].what, What::Press(A, Duration::from_millis(200)));
+        assert_eq!(steps[1].when, When::World(Duration::from_secs(2)));
+        assert_eq!((steps[1].every, steps[1].until), (None, None));
+        assert_eq!(steps[2].what, What::Up(A));
+        assert_eq!(steps[3].when, When::Frame(30));
+    }
+
+    #[test]
+    fn bad_repeats_are_refused() {
+        assert_eq!(parse("1s every 0s press A").map_err(|e| e.0), Err(1));
+        assert_eq!(parse("world+x press A").map_err(|e| e.0), Err(1));
+        assert_eq!(parse("2s until worlds press A").map_err(|e| e.0), Err(1));
+    }
+
+    #[test]
+    fn world_draws_need_a_frame_and_enough_draws() {
+        assert!(!world_draws(0, u64::MAX));
+        assert!(!world_draws(24, 11_999));
+        assert!(world_draws(24, 12_000));
+        assert!(!world_draws(u64::MAX, u64::MAX));
+    }
+
+    #[test]
+    fn rejects_invalid_periods_and_unrepresentable_holds() {
+        for line in [
+            "0s every NaNs press A",
+            "world+infs press B",
+            "1s every 1s every 2s down A",
+            "1s until f1 until f2 down A",
+            "1s press A 18446744073709551615",
+        ] {
+            assert!(parse(line).is_err(), "{line}");
+        }
+    }
+
+    #[test]
+    fn repeated_holds_do_not_grow_or_release_early() {
+        let now = Instant::now();
+        let mut releases = Vec::new();
+        let mut buttons = 0;
+        press(&mut releases, &mut buttons, now, A, Duration::MAX);
+        assert!(releases.is_empty());
+        assert_eq!(buttons, 0);
+        for n in 1..=1000 {
+            press(&mut releases, &mut buttons, now, A, Duration::from_millis(n));
+        }
+        press(&mut releases, &mut buttons, now, A, PRESS);
+        assert_eq!(releases, vec![(now + Duration::from_secs(1), A)]);
+        assert_eq!(buttons, A);
     }
 }

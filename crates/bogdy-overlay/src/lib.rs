@@ -88,3 +88,11 @@ pub struct Pool {
     pub name: String,
     pub bytes: u64,
 }
+
+
+/// Theseus 2.2: translates the F9 advisor's sentences to Simplified Chinese
+/// when the overlay language is Chinese. Handles both the fixed phrases and
+/// `prefix + figure` templates; unmatched English stays as is.
+pub fn zh_phrase(text: &str) -> String {
+    crate::text::localize_advisor(text)
+}
