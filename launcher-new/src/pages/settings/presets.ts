@@ -21,6 +21,7 @@ export function renderConsoleProfileControl(): string {
 }
 
 function renderDlssRuntimeCallouts(): string {
+  return ''
   if (!state.runtimesChecked) return ''
   const dlssAvailable = !getFieldDimState('ray_reconstruction').disabled
   const fg = settingValue('frame_generation')
@@ -68,7 +69,7 @@ export function renderPresetRow(): string {
   const presets = graphicsPresets()
   const current = presets.find(matchesPreset)
   const history = presetHistory(current?.id)
-  const reset = presets.find(item => item.id === history?.id) ?? presets.find(item => item.id === 'balanced')!
+  const reset = presets.find(item => item.id === history?.id) ?? presets.find(item => item.id === '2k')!
   const pending = state.hardwarePending || !state.settingsLoaded
   const buttons = presets.map(item => `<button type="button" class="seg-btn" role="radio" id="graphics-${item.id}"
     data-action="graphics-preset" data-profile="${item.id}" title="${tx(item.hint)}" aria-checked="${item === current}"
@@ -77,7 +78,7 @@ export function renderPresetRow(): string {
     <div class="setting-info"><span class="setting-label">${tx('Quality preset')}</span></div>
     <div class="setting-control-cell">
       ${history?.undo && !history.undo.launch.console ? `<button type="button" class="link-btn" data-action="undo-preset">${tx('Undo')}</button>` : ''}
-      <button class="revert-btn" data-action="graphics-preset" data-profile="balanced"${pending ? ' disabled' : ''}>${tx('Default')}</button>
+      <button class="revert-btn" data-action="graphics-preset" data-profile="2k"${pending ? ' disabled' : ''}>${tx('Default')}</button>
       <div class="segmented" role="radiogroup" aria-label="${tx('Quality preset')}">${buttons}</div>
     </div></div>`
 }

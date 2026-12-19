@@ -220,6 +220,40 @@ fn build_for_adapter(
         display,
         nvidia_arch,
     } = adapter;
+    // Theseus 2.0: XeSS 3x/4x multi-frame generation runs the copy of the engine in
+    // XeSS-Multi (OptiScaler winmm proxy + Theseus-3x.ini / Theseus-4x.ini).
+    let mut xess_multi: Option<std::path::PathBuf> = None;
+    let mut xess_config: Option<Config> = None;
+    if kind == Kind::Play && cfg!(windows) {
+        let values = settings::load(&config.paths.data_dir).unwrap_or_default();
+        let generator = values.get("frame_generator").map(String::as_str).unwrap_or("");
+        let multiplier = values.get("frame_generation").map(String::as_str).unwrap_or("");
+        let nvidia = crate::hardware::detect().vendor_id == Some(0x10de);
+        if generator == "xess" && matches!(multiplier, "3x" | "4x") && !nvidia {
+            let folder = root.join("XeSS-Multi");
+            let mult = &multiplier[..1];
+            let ini_name = format!("Theseus-{mult}x.ini");
+            let needed: Vec<(String, std::path::PathBuf)> = vec![
+                ("Theseus-Engine.exe".to_owned(), folder.join("Theseus-Engine.exe")),
+                ("winmm.dll".to_owned(), folder.join("winmm.dll")),
+                ("OptiScaler/plugins/MFGUnlocker.asi".to_owned(), folder.join("OptiScaler").join("plugins").join("MFGUnlocker.asi")),
+                (ini_name.clone(), folder.join(&ini_name)),
+            ];
+            let mut missing = None;
+            for (name, path) in &needed {
+                if !path.exists() { missing = Some((*name).to_owned()); break }
+            }
+            if let Some(name) = missing {
+                anyhow::bail!("XeSS-Multi component missing: {name}");
+            }
+            let mut c = config.clone();
+            c.paths.engine_exe = folder.join("Theseus-Engine.exe");
+            xess_multi = Some(folder);
+            xess_config = Some(c);
+        }
+    }
+    let config = xess_config.as_ref().unwrap_or(config);
+    let root = xess_multi.as_deref().unwrap_or(root);
     let paths = &config.paths;
     config::validate_runner_target(&paths.engine_exe)?;
     if let Some(reason) = crate::cpu::incompatibility(&paths.engine_exe) {
@@ -426,6 +460,10 @@ fn build_for_adapter(
             child.env(NATIVE_MODS_OVERRIDE, "1");
         } else if let Ok(Some(dir)) = crate::mods::extra_dir(config) {
             child.env("BOGDY_MODS_DIR", dir);
+        } else if let Some(folder) = &xess_multi {
+            // Keep the launcher's own mods folder visible inside the XeSS-Multi engine.
+            let mods = folder.parent().map(|p| p.join("mods")).filter(|p| p.is_dir());
+            if let Some(mods) = mods { child.env("BOGDY_MODS_DIR", mods); }
         }
     }
     if let Some(bias) = launch.mip_bias {
@@ -527,6 +565,15 @@ fn build_for_adapter(
         child.env("BOGDY_DS_LIGHTBAR", &launch.ds_lightbar);
     }
     // Theseus 2.0: haptics actuator gain (dB) and each trigger's own strength.
+    // Theseus 2.0: "XeSS 增强" — when XeSS frame generation is chosen, use measured frame-time pacing.
+    {
+        let values = settings::load(&paths.data_dir).unwrap_or_default();
+        let generator = values.get("frame_generator").map(String::as_str).unwrap_or("");
+        let mult = values.get("frame_generation").map(String::as_str).unwrap_or("");
+        if generator == "xess" && matches!(mult, "2x" | "3x" | "4x") {
+            child.env("BOGDY_XEFG_ENHANCED", "1");
+        }
+    }
     if launch.ds_haptics_gain_db != 8 {
         child.env("BOGDY_HAPTICS_GAIN_DB", launch.ds_haptics_gain_db.to_string());
     }
@@ -551,7 +598,7 @@ fn build_for_adapter(
         return Ok(child);
     }
     ctx.play(&mut child, config);
-    child.args(["--console", &launch.console]);
+        child.args(["--console", &launch.console]);
     for (flag, value) in [
         ("--stream-budget", launch.stream_budget),
         ("--card-budget", launch.card_budget),

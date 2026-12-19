@@ -13,6 +13,9 @@ export type RuntimeTrigger = 'startup' | 'change' | 'play'
 // Packages this setup may install automatically, whatever their status.
 function eligible(snapshot: typeof state, packages: Package[]) {
   const { config, boot } = snapshot
+  // Theseus 2.0: no automatic plugin/runtime downloads; the player installs nothing behind their back.
+  return []
+  // eslint-disable-next-line no-unreachable
   if (snapshot.coreMismatch || !config.launch.autoRuntimes || !config.paths.engineExe) return []
   if (config.linux && (!boot.platform.runtimeDir || boot.platform.core !== config.paths.engineExe)) return []
   // The runner uses the custom FSR directory instead of the bundled copy.

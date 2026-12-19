@@ -234,12 +234,7 @@ export const launchFields: LaunchFieldMeta[] = [
       ['zh-TW', '繁體中文'],
     ],
   },
-  {
-    key: 'autoRuntimes',
-    label: 'Install runtimes automatically',
-    description: 'Downloads the components your GPU and settings need, such as DLSS or FSR Frame Generation, before you play.',
-    control: 'toggle',
-  },
+
   {
     key: 'autoMinimize',
     label: 'Minimize Launcher While Playing',

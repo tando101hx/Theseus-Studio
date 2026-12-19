@@ -10,19 +10,19 @@ export type GraphicsPreset = {
   settings: Values
 }
 
+// Theseus 2.0: the four tiers of the original launcher (4K / 2K / 1080p / Custom),
+// rebuilt on the current engine's settable options.
 const profiles = [
-  { id: 'max-fps', label: 'Max FPS', mode: 'performance', draw: '50%', density: '40%',
-    hint: 'Highest FPS for 8 GB GPUs. Softer image.' },
-  { id: 'performance', label: 'Performance', mode: 'balanced', draw: '70%', density: '50%',
-    hint: 'Smooth FPS with clean visuals.' },
-  { id: 'balanced', label: 'Balanced', mode: 'quality', draw: '80%', density: '75%',
-    hint: 'Best mix of sharpness and FPS.' },
-  { id: 'quality', label: 'Quality', mode: 'quality', draw: '100%', density: '100%',
-    hint: 'Full draw distance, crowds, and sharp upscaling.' },
+  { id: '4k', label: '4K 极致', mode: 'quality', draw: '100%', density: '100%', resolution: '3840x2160', gi: 'ultra', exposure: '0.0',
+    hint: '3840 × 2160 · 最高画质档' },
+  { id: '2k', label: '2K 标准', mode: 'quality', draw: '100%', density: '100%', resolution: '2560x1440', gi: 'default', exposure: '0.0',
+    hint: '2560 × 1440 · 推荐日常档' },
+  { id: '1080p', label: '1080P 轻量', mode: 'quality', draw: '80%', density: '75%', resolution: '1920x1080', gi: 'default', exposure: '0.0',
+    hint: '1920 × 1080 · 更低显卡负载' },
+  { id: 'custom', label: '自定义档', mode: 'quality', draw: '100%', density: '100%', resolution: '3840x2160', gi: 'default', exposure: '+0.75',
+    hint: '第四档 · 自由调整画面和曝光' },
 ]
 
-// Adapted from recompdev/tequila v0.3.0 (49973e7, GPL-3.0) and LMB v0.6.3.
-// Only the console selector owns these detail overrides.
 const proDetail: Values = {
   bvh_quality: 'ultra',
   rt_directional_shadows: 'low',
@@ -73,6 +73,8 @@ const proDetail: Values = {
   timecycle_quality: 'medium',
 }
 
+// Adapted from recompdev/tequila v0.3.0 (49973e7, GPL-3.0) and LMB v0.6.3.
+// Only the console selector owns these detail overrides.
 export function activeConsoleProfile() {
   if (state.config.launch.console !== 'series-x') return 'series-s'
   // Pro is stored as Series X plus overrides, with no separate profile ID.
@@ -123,19 +125,24 @@ export function smartFrameGeneration(enabled = true): GraphicsPreset {
 }
 
 export function graphicsPresets() {
-  const nvidia = isNvidiaGpu()
-  const fg = smartFrameGeneration()
   const pins = presetOverrides()
   return profiles.map(profile => {
     const settings: Values = {
-      ...fg.settings,
-      upscaler: nvidia ? 'dlss' : 'fsr', upscaler_mode: profile.mode,
-      texture_detail: profile.id === 'max-fps' ? '1 level down' : 'full',
+      display_mode: 'borderless',
+      upscaler: 'fsr', upscaler_mode: profile.mode,
+      upscaler_sharpening: '0.3',
+      frame_generation: '2x', frame_generator: 'xess',
+      ray_tracing: 'full',
+      global_illumination_quality: profile.gi,
+      reflection_quality: 'high',
+      ssro_sample_count: '8',
+      exposure: profile.exposure,
+      texture_detail: 'full',
       draw_scale: profile.draw, lod_scale: 'default',
       crowd_density: profile.density, traffic_density: profile.density,
     }
     for (const key of pins) delete settings[key]
-    return { ...profile, launch: fg.launch, settings }
+    return { ...profile, launch: { resolution: profile.resolution }, settings }
   })
 }
 

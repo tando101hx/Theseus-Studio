@@ -11,13 +11,12 @@ export type Group = [string, string[]]
 export const groups: Partial<Record<SettingsTab, Group[]>> = {
   graphics: [
     ['Preset', ['preset', 'console']],
-    ['Image quality', ['upscaler', 'upscaler_mode', 'upscaler_sharpener', 'upscaler_sharpening', 'ray_reconstruction']],
-    ['Frame generation', ['frame_generation', 'frame_generator', 'useMfgUnlocker']],
-    ['Input delay', ['reflex', 'frame_warp']],
-    ['Detail', ['texture_detail', 'draw_scale', 'crowd_density', 'traffic_density']],
+    ['Image quality', ['upscaler', 'upscaler_mode', 'upscaler_sharpener', 'upscaler_sharpening']],
+    ['Ray tracing & lighting', ['ray_tracing', 'host_ray_tracing', 'global_illumination_quality', 'reflection_quality', 'ssro_sample_count']],
+    ['Frame generation', ['frame_generation', 'frame_generator']],
+        ['Detail', ['texture_detail', 'draw_scale', 'crowd_density', 'traffic_density']],
     ['Effects', ['motion_blur', 'depth_of_field', 'vignette', 'aim_vignette', 'dark_edges', 'heat_haze']],
-    ['Experimental', ['neural_rendering', 'neural_rendering_scale']],
-  ],
+      ],
   display: [
     ['Screen', ['display_mode', 'resolution', 'ultrawide', 'vsync', 'frame_rate']],
     ['Brightness and HDR', ['gamma', 'hdr', 'hdr_peak_brightness', 'hdr_paper_white', 'hdr_black_level', 'hdr_brightness']],
@@ -36,17 +35,17 @@ export const groups: Partial<Record<SettingsTab, Group[]>> = {
   ],
   launcher: [
     ['Appearance', ['language', 'uiScale', 'theme', 'palette']],
-    ['Behavior', ['autoMinimize', 'autoRuntimes', 'rememberWindowState', 'desktopShortcut', 'version']],
+    ['Behavior', ['autoMinimize', 'rememberWindowState', 'desktopShortcut', 'version']],
     ['Folders', ['gameDir', 'engineExe', 'dataDir', 'cacheDir', 'bindings']],
   ],
   advanced: [
-    ['Rendering', ['dlssPreset', 'dlssInt8', 'frame_warp_reach', 'scaling_mode', 'taa', 'motion_blur_scale', 'motion_blur_limit']],
+    ['Rendering', ['scaling_mode', 'taa', 'motion_blur_scale', 'motion_blur_limit']],
     ['Performance', ['asyncCompute', 'subrenderWorkers', 'prepareMode', 'lazyPipelines', 'gpuCrashDiagnostics']],
     ['Memory', ['cardBudget', 'streamBudget', 'keptMipsMb', 'mipBias', 'dstorageCacheGb']],
     ['Presentation', ['allowTearing', 'sync_interval']],
-    ['Theseus extras', ['picture_mode', 'ray_tracing', 'host_ray_tracing', 'exposure', 'antilag2', 'antilag2_max_fps', 'fsr_version', 'fsr_hudless', 'dlss_preset', 'anisotropy', 'nvapi_cvv', 'fps_mode', 'discord_presence', 'skip_intro', 'weather_fix', 'vram_target', 'kept_mips', 'inflate_cache', 'pad_a', 'pad_b', 'pad_x', 'pad_y', 'pad_lb', 'pad_rb', 'pad_ls', 'pad_rs', 'pad_view', 'pad_menu', 'pad_up', 'pad_down', 'pad_left', 'pad_right']],
+    ['Theseus extras', ['picture_mode', 'ray_tracing', 'host_ray_tracing', 'exposure', 'antilag2', 'antilag2_max_fps', 'fsr_version', 'fsr_hudless', 'anisotropy', 'fps_mode', 'discord_presence', 'skip_intro', 'weather_fix', 'vram_target', 'kept_mips', 'inflate_cache', 'pad_a', 'pad_b', 'pad_x', 'pad_y', 'pad_lb', 'pad_rb', 'pad_ls', 'pad_rs', 'pad_view', 'pad_menu', 'pad_up', 'pad_down', 'pad_left', 'pad_right']],
     ['DualSense extras', ['ds_strength_left', 'ds_strength_right', 'haptics_gain_db', 'ds_triggers', 'ds_haptics', 'ds_lightbar']],
-    ['Overrides', ['experimental', 'mfgUnlocker', 'shaderReplace', 'driverProfile']],
+    ['Overrides', ['experimental', 'shaderReplace', 'driverProfile']],
   ],
 }
 

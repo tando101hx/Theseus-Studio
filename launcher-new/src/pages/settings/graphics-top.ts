@@ -26,9 +26,10 @@ export function renderGraphicsTop(fit: ConfigFit): string {
   const presets = graphicsPresets()
   const current = presets.find(matchesPreset)
   const history = presetHistory(current?.id)
-  const entry = current ?? presets.find(item => item.id === history?.id) ?? presets.find(item => item.id === 'balanced')!
+  const entry = current ?? presets.find(item => item.id === history?.id) ?? presets.find(item => item.id === '2k')!
   const pending = state.hardwarePending || !state.settingsLoaded
-  const art = (id: string) => `<canvas width="264" height="264" data-art="${id}" aria-hidden="true"></canvas>`
+  // Theseus 2.0: no artwork on the tier chips (plain labels only).
+  const art = (_id: string) => ''
   const hint = renderFitHint(fit) + (history?.undo && !history.undo.launch.console
     ? `<button type="button" class="link-btn" id="undo-preset" data-action="undo-preset">${tx('Undo')}</button>` : '')
   return `<div class="verdict"><h1>${esc(verdict(fit, current && t(current.label)))}</h1>${hint}</div>

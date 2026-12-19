@@ -371,6 +371,9 @@ struct Running {
     tagged: bool,
     /// The frame id last given to `xellSleep`.
     slept: Option<u32>,
+    /// Theseus 2.0: `BOGDY_XEFG_ENHANCED=1`: measured frame time for pacing (1.x enhanced XeSS FG).
+    enhanced: bool,
+    last_tag: Option<std::time::Instant>,
     meter: Meter,
 }
 
@@ -575,9 +578,12 @@ fn build(
         multiplier = interpolated.saturating_add(1),
         "XeSS frame generation: its swap chain presents"
     );
+    // Theseus 2.0: `BOGDY_XEFG_ENHANCED=1` restores 1.x "XeSS 增强" pacing (measured frame time).
+    let enhanced = matches!(std::env::var("BOGDY_XEFG_ENHANCED").as_deref(), Ok("1" | "on" | "true"));
+    tracing::info!(enhanced, "XeSS frame generation: enhanced pacing (BOGDY_XEFG_ENHANCED)");
     let running = Running {
         fg: generation.transfer(), xell: latency.transfer(), id: 0, flags, enabled: false,
-        tagged: false, slept: None, meter: Meter::new(),
+        tagged: false, slept: None, enhanced, last_tag: None, meter: Meter::new(),
     };
     Ok((swap_chain, running, most))
 }
@@ -646,13 +652,15 @@ pub(crate) fn tag(
     };
     let rest = crate::dlssfg::XEFG_INPUT_STATE;
     let (view, projection) = input.camera.map_or((IDENTITY, IDENTITY), |(v, p)| (flat(v), flat(p)));
+    let now = std::time::Instant::now();
+    let delta = r.last_tag.replace(now).map_or(16.667, |then| now.duration_since(then).as_secs_f32() * 1000.0);
     let constants = FrameConstants {
         view,
         projection,
         jitter: input.jitter,
         motion_scale: input.vectors_scale,
         reset_history: u32::from(input.reset || !r.enabled),
-        frame_render_time: 0.0,
+        frame_render_time: if !r.enhanced { 0.0 } else if input.reset || !r.enabled { 16.667 } else { delta.clamp(1.0, 200.0) },
     };
     let raw = list.as_raw();
     // SAFETY: a live context and an open list; the resources live until the list has run (the frame's copies are

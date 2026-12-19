@@ -249,33 +249,11 @@ export function runtimeInstallStatus(id: string, label: string): string | undefi
   return state.runtimeAuto?.manages(id) ? '' : undefined
 }
 
-function runtimeNote(id: 'dlss' | 'xess'): string {
-  if (!state.runtimesChecked) return ''
-  if (id === 'xess') {
-    if (!state.packages.some(pkg => pkg.id === 'xess' && pkg.status === 'Missing')) return ''
-    const status = runtimeInstallStatus(id, 'Intel XeSS')
-    if (status !== undefined) return status && `<div class="quick-runtime" role="note">${status}</div>`
-    return `<div class="quick-runtime" role="note">
-      <span>${tx('Install {0} to use this option.', 'Intel XeSS')}</span>
-      <button class="btn sm" type="button" data-runtime="xess" data-unavailable="${!state.config.paths.engineExe}">${tx('Install XeSS')}</button>
-    </div>`
-  }
-  if (state.hardwarePending) return ''
-  const { missingIds } = dlssFgStackState()
-  if (!missingIds.length) return ''
-  const names: Record<string, string> = { streamline: 'Streamline', mfg: 'MFG Unlocker', 'dlss-int8': 'DLSS INT8' }
-  const pending = missingIds.map(id => ({ id, status: runtimeInstallStatus(id, names[id]) }))
-  const progress = pending.find(item => item.id === state.runtimeProgress?.id) ?? pending.find(item => item.status)
-  if (progress) return `<div class="quick-runtime" role="note">${progress.status}</div>`
-  const manual = pending.filter(item => item.status === undefined)
-  if (!manual.length) return ''
-  return `<div class="quick-runtime" role="note">
-    <span>${tx('Install {0} to use this option.', manual.map(item => names[item.id]).join(' + '))}</span>
-    <button class="btn sm" type="button" data-action="install-dlss-fg">${tx('Install')}</button>
-  </div>`
+function runtimeNote(_id: 'dlss' | 'xess'): string {
+  // Theseus 2.0: no in-launcher plugin/runtime downloads.
+  return ''
 }
 
-/** Contextual dimming rules inspired by Downhill Revived (`when` + `offHint`). */
 function getFieldDimState(key: string): { disabled: boolean; offHint?: string } {
   if (state.config?.linux?.pins && Object.hasOwn(state.config.linux.pins, key)) {
     return { disabled: true, offHint: t('Pinned in Settings → Launcher') }
@@ -734,7 +712,12 @@ function renderPathSettingRow(key: keyof Paths): string {
     </div>`
 }
 
+// Theseus 2.0: NVIDIA-only / runtime-download options hidden from the launcher.
+const HIDDEN_KEYS = new Set(['dlssPreset', 'dlssInt8', 'useMfgUnlocker', 'mfgUnlocker', 'reflex', 'frame_warp', 'frame_warp_reach',
+  'ray_reconstruction', 'neural_rendering', 'neural_rendering_scale', 'dlss_preset', 'nvapi_cvv', 'autoRuntimes'])
+
 function renderFieldByKey(key: string): string {
+  if (HIDDEN_KEYS.has(key)) return ''
   const def = state.definitions.get(key)
   if (def) return renderTitleSettingRow(def)
   const lf = launchFields.find(f => f.key === key)
