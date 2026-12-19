@@ -1,6 +1,6 @@
 use super::layout::{Block, COLUMN_GAP, LABEL, Layout, PAD, POOL_GAP, POOL_LABEL_X, ROW, TITLE, VALUE, gb, pool_rows};
 use super::{FrameGeneration, Lows, Vram, graph};
-use crate::text::{Face, TextStyle, baseline, fit, measure};
+use crate::text::{self, Face, TextStyle, baseline, fit, measure};
 use crate::{Canvas, Picture, Point, Rect, Rgb, Theme, widgets};
 
 impl Layout<'_> {
@@ -37,12 +37,14 @@ impl Layout<'_> {
                     if let Some(f) = fraction.filter(|f| f.is_finite()) {
                         widgets::meter(&mut canvas, t, bar, f.clamp(0.0, 1.0), false);
                     }
-                    left(&mut canvas, r.x, y, label, LABEL, t.muted);
+                    let label = text::localize(label);
+                    left(&mut canvas, r.x, y, &label, LABEL, t.muted);
                     let colour = if warn { t.warn } else { t.fg };
                     right(&mut canvas, r.right(), y, &fit(&value, VALUE, 62.0), VALUE, colour);
                 }
                 Block::Line { label, value, warn } => {
-                    let end = left(&mut canvas, r.x, y, label, LABEL, t.muted);
+                    let label = text::localize(label);
+                    let end = left(&mut canvas, r.x, y, &label, LABEL, t.muted);
                     let width = if label.is_empty() { r.width } else { r.right() - end - 10.0 };
                     let colour = if warn { t.warn } else { t.fg };
                     right(&mut canvas, r.right(), y, &fit(&value, VALUE, width), VALUE, colour);
@@ -101,12 +103,13 @@ pub(super) fn low(ms: f32) -> String {
 
 fn badge(fg: &FrameGeneration) -> String {
     let backend = if fg.backend.is_empty() { "Frame gen" } else { &fg.backend };
+    let backend = if crate::chinese() { text::localize(backend) } else { backend.to_owned() };
     let ratio = fg.ratio;
     let nearest = ratio.round();
     if (nearest - 0.15..=nearest + 0.15).contains(&ratio) {
-        format!("{backend} {nearest:.0}x")
+        format!("{} {nearest:.0}x", backend)
     } else {
-        format!("{backend} {ratio:.1}x")
+        format!("{} {ratio:.1}x", backend)
     }
 }
 
@@ -120,19 +123,20 @@ fn resolution(c: &mut Canvas, t: &Theme, r: Rect, render: Option<([u32; 2], [u32
     if let Some(([w, h], [ow, oh])) = render {
         let from = fit(&format!("{w}×{h}"), VALUE, (end - r.x) * 0.5);
         let x = left(c, r.x, y, &from, VALUE, t.fg);
-        left(c, x, y, &fit(&format!(" to {ow}×{oh}"), LABEL, end - x), LABEL, t.muted);
+        let to = text::localize("to");
+        left(c, x, y, &fit(&format!(" {to} {ow}×{oh}"), LABEL, end - x), LABEL, t.muted);
     }
 }
 
 fn trio(c: &mut Canvas, t: &Theme, r: Rect, lows: Lows) {
-    let labels = ["1% low", "0.1% low", "Longest, last minute"];
+    let labels: [String; 3] = ["1% low", "0.1% low", "Longest, last minute"].map(text::localize);
     let figures = [low(lows.one_percent_ms), low(lows.tenth_percent_ms), format!("{:.1} ms", lows.longest_ms)];
-    let widths = labels.map(|s| measure(s, LABEL));
+    let widths = labels.each_ref().map(|s| measure(s, LABEL));
     let gap = (r.width - widths.iter().sum::<f32>()) / 2.0;
     let style = TextStyle::new(Face::Bold, 16.0);
     let mut x = r.x;
     for ((label, value), width) in labels.into_iter().zip(figures).zip(widths) {
-        left(c, x, r.y + ROW / 2.0, label, LABEL, t.muted);
+        left(c, x, r.y + ROW / 2.0, &label, LABEL, t.muted);
         let value = fit(&value, style, (r.right() - x).min(width + gap - 4.0));
         left(c, x, r.bottom() - ROW / 2.0, &value, style, t.fg);
         x += width + gap;
@@ -141,9 +145,9 @@ fn trio(c: &mut Canvas, t: &Theme, r: Rect, lows: Lows) {
 
 fn memory(c: &mut Canvas, t: &Theme, r: Rect, vram: &Vram) {
     let y = r.y + ROW / 2.0;
-    left(c, r.x, y, "VRAM", LABEL, t.muted);
+    left(c, r.x, y, &text::localize("VRAM"), LABEL, t.muted);
     let target = vram.target.filter(|&n| n > 0).unwrap_or(vram.budget);
-    let of = if target > 0 { format!(" of {:.1} GB", gb(target)) } else { " GB".into() };
+    let of = if target > 0 { format!("{}, {:.1} GB", text::localize("of"), gb(target)) } else { format!(" {}", text::localize("GB")) };
     let end = right(c, r.right(), y, &of, LABEL, t.muted);
     let colour = if target > 0 && vram.used > target { t.warn } else { t.fg };
     right(c, end, y, &format!("{:.1}", gb(vram.used)), VALUE, colour);

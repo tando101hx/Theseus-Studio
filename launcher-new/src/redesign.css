@@ -1850,3 +1850,19 @@
   text-transform: uppercase;
   pointer-events: none;
 }
+
+/* Theseus 2.1: QQ group contact at the top right, quiet text rather than a button. */
+.top .rail-links .qq-group {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border, #2b2b2b);
+  border-radius: 6px;
+  font: 600 11.5px/1 var(--font-sans);
+  letter-spacing: 0.02em;
+  color: var(--fg-muted, #aaaaaa);
+  white-space: nowrap;
+  user-select: text;
+}

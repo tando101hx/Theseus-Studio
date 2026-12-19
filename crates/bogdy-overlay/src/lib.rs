@@ -26,6 +26,21 @@ pub use perf::PerfView;
 pub use settings::SettingsView;
 pub use theme::{Rgb, Theme};
 
+/// The overlay language: `true` when menus and panels speak Simplified Chinese.
+/// The engine sets it at startup and on every F10 language change.
+static CHINESE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn chinese() -> bool {
+    CHINESE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Sets the overlay language from a tag (`"zh-CN"` / `"zh-TW"`). `None`,
+/// `"auto"` and other tags select English.
+pub fn set_locale(tag: Option<&str>) {
+    let zh = matches!(tag.map(str::trim), Some("zh-CN" | "zh-TW" | "zh_cn" | "zh_tw" | "zh-Hans" | "zh-Hant"));
+    CHINESE.store(zh, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// A number with its thousands separated: "3,798".
 pub fn count(value: u64) -> String {
     let mut digits = value.to_string();

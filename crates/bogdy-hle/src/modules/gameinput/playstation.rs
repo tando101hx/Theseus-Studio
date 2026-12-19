@@ -618,6 +618,20 @@ pub(super) fn lightbar() -> Option<[u8; 3]> {
 /// The colour the PS5 build puts back with a type 2 effect on the light bar.
 const LIGHTBAR_DEFAULT: [u8; 3] = [0, 0, 0x40];
 
+/// Whether DualSense reports set the motor power level to full
+/// (`BOGDY_DS_FULL_POWER`, default on). The PS5 does; without it the pad keeps
+/// its own, lower trigger power on PC and every trigger effect feels softer
+/// than on PS5.
+fn full_power() -> bool {
+    static FULL: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        !matches!(
+            std::env::var("BOGDY_DS_FULL_POWER").ok().as_deref().map(str::trim),
+            Some("0" | "off")
+        )
+    });
+    *FULL
+}
+
 /// Points the title's pad apply at [`apply_hook`], which forwards the effects
 /// it builds and then runs the original, and installs the PS5 R2 vehicle notch
 /// and rumble curve. Placed unless `BOGDY_DS_TRIGGERS=0` (or `BOGDY_DUALSENSE=0`
@@ -1010,6 +1024,21 @@ pub(super) fn rumble_report_with_lightbar(
     triggers: Triggers,
     lightbar: Option<[u8; 3]>,
 ) -> Vec<u8> {
+    report(pad, bluetooth, length, low, high, triggers, lightbar, false)
+}
+
+/// [`rumble_report_with_lightbar`]; `stop_motors` sets the motor flags with
+/// still motors, so that the pad stops them for sure (on exit).
+fn report(
+    pad: Sony,
+    bluetooth: bool,
+    length: usize,
+    low: u16,
+    high: u16,
+    triggers: Triggers,
+    lightbar: Option<[u8; 3]>,
+    stop_motors: bool,
+) -> Vec<u8> {
     let (low, high) = ((low >> 8) as u8, (high >> 8) as u8);
     let min_usb = if pad == Sony::DualSense && lightbar.is_some() {
         48
@@ -1039,10 +1068,13 @@ pub(super) fn rumble_report_with_lightbar(
             3
         }
     };
-    // DualSense: compatible vibration and haptics select, plus the triggers
-    // that carry an effect. DualShock 4: motors, plus RGB light bar when set.
+    // DualSense: rumble emulation (0x01) and audio haptics off (0x02), only
+    // while a motor runs, as SDL does: with both clear the pad plays the
+    // audio haptics on its actuators again. Plus the triggers that carry an
+    // effect. DualShock 4: motors, plus RGB light bar when set.
     r[common] = match pad {
-        Sony::DualSense => 0x03,
+        Sony::DualSense if stop_motors || low != 0 || high != 0 => 0x03,
+        Sony::DualSense => 0x00,
         Sony::DualShock4 => 0x01,
     };
     let motors = match pad {
@@ -1060,6 +1092,13 @@ pub(super) fn rumble_report_with_lightbar(
             if triggers.left[0] != 0 {
                 r[common] |= 0x08;
                 r[common + 21..common + 32].copy_from_slice(&triggers.left);
+            }
+            if full_power() && r.len() > common + 36 {
+                // DS_OUTPUT_VALID_FLAG1_MOTOR_POWER_LEVEL (0x40); USB byte 37 /
+                // Bluetooth byte 39: trigger reduction (low nibble) and rumble
+                // reduction (high nibble), both 0: full power.
+                r[common + 1] |= 0x40;
+                r[common + 36] = 0;
             }
             if let Some([red, green, blue]) = lightbar
                 && r.len() > common + 46
@@ -1103,7 +1142,7 @@ pub(super) fn release_report(
     length: usize,
     reset_lightbar: bool,
 ) -> Vec<u8> {
-    rumble_report_with_lightbar(
+    report(
         pad,
         bluetooth,
         length,
@@ -1114,6 +1153,7 @@ pub(super) fn release_report(
             right: effect_off(),
         },
         reset_lightbar.then_some(LIGHTBAR_DEFAULT),
+        true,
     )
 }
 
@@ -2454,7 +2494,7 @@ mod tests {
     fn rumble_reports_put_the_motors_where_sony_reads_them() {
         let r = rumble_report(Sony::DualSense, false, 48, 0xFF00, 0x8000, Triggers::default());
         assert_eq!(r.len(), 48);
-        assert_eq!(&r[..5], &[0x02, 0x03, 0x00, 0x80, 0xFF]);
+        assert_eq!(&r[..5], &[0x02, 0x03, 0x40, 0x80, 0xFF]); // 0x40: full motor power
         let r = rumble_report(Sony::DualShock4, false, 32, 0x1000, 0x2000, Triggers::default());
         assert_eq!(r.len(), 32);
         assert_eq!(&r[..6], &[0x05, 0x01, 0x00, 0x00, 0x20, 0x10]);
@@ -2470,9 +2510,41 @@ mod tests {
             }
         }
         let r = rumble_report(Sony::DualSense, true, 547, 0xFFFF, 0, Triggers::default());
-        assert_eq!(&r[..7], &[0x31, 0x00, 0x10, 0x03, 0x00, 0x00, 0xFF]);
+        assert_eq!(&r[..7], &[0x31, 0x00, 0x10, 0x03, 0x40, 0x00, 0xFF]);
         let r = rumble_report(Sony::DualShock4, true, 547, 0xFFFF, 0, Triggers::default());
         assert_eq!(&r[..8], &[0x11, 0xC0, 0x00, 0x01, 0x00, 0x00, 0x00, 0xFF]);
+    }
+
+    /// A DualSense report turns on rumble emulation, and with it switches off
+    /// the audio haptics, only while a motor runs (as SDL does): a report for
+    /// the triggers or the light bar with still motors leaves the audio
+    /// haptics playing.
+    #[test]
+    fn still_motors_leave_the_audio_haptics_on() {
+        let still = rumble_report(Sony::DualSense, false, 48, 0, 0, Triggers::default());
+        assert_eq!(still[1] & 0x03, 0, "no rumble emulation, audio haptics on");
+        let still_bt = rumble_report(Sony::DualSense, true, 78, 0, 0, Triggers::default());
+        assert_eq!(still_bt[3] & 0x03, 0);
+        let running = rumble_report(Sony::DualSense, false, 48, 0x4000, 0, Triggers::default());
+        assert_eq!(running[1] & 0x03, 0x03);
+        // A DualShock 4 has no audio haptics: its motor flag stays.
+        let ds4 = rumble_report(Sony::DualShock4, false, 32, 0, 0, Triggers::default());
+        assert_eq!(ds4[1] & 0x01, 0x01);
+    }
+
+    #[test]
+    fn dualsense_reports_set_full_motor_power() {
+        let usb = rumble_report(Sony::DualSense, false, 48, 0, 0, Triggers::default());
+        assert_eq!(usb[2] & 0x40, 0x40);
+        assert_eq!(usb[37], 0);
+        let bt = rumble_report(Sony::DualSense, true, 78, 0, 0, Triggers::default());
+        assert_eq!(bt[4] & 0x40, 0x40);
+        assert_eq!(bt[39], 0);
+        let crc = crc32(&[&[0xA2], &bt[..74]]);
+        assert_eq!(&bt[74..78], &crc.to_le_bytes());
+        // DualShock 4 reports carry no such field.
+        let ds4 = rumble_report(Sony::DualShock4, false, 32, 0, 0, Triggers::default());
+        assert!(ds4.iter().skip(1).all(|&b| b == 0 || b == 0x01));
     }
 
     #[test]
@@ -2481,15 +2553,16 @@ mod tests {
             right: [0x06, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
             left: [0x03, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20],
         };
+        // Still motors: no rumble emulation, so the audio haptics play on.
         let r = rumble_report(Sony::DualSense, false, 48, 0, 0, triggers);
-        assert_eq!(r[1], 0x03 | 0x04 | 0x08);
+        assert_eq!(r[1], 0x04 | 0x08);
         assert_eq!(&r[11..22], &triggers.right);
         assert_eq!(&r[22..33], &triggers.left);
 
         // Bluetooth moves the shared part three bytes in, so the effects do
         // too.
         let r = rumble_report(Sony::DualSense, true, 547, 0, 0, triggers);
-        assert_eq!(r[3], 0x03 | 0x04 | 0x08);
+        assert_eq!(r[3], 0x04 | 0x08);
         assert_eq!(&r[13..24], &triggers.right);
         assert_eq!(&r[24..35], &triggers.left);
 

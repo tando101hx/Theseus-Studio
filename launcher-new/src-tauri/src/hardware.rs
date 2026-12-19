@@ -32,6 +32,21 @@ pub struct Hardware {
     pub(crate) additional_adapters: Vec<AdditionalAdapter>,
 }
 
+/// The display size that Ultrawide fills when Resolution is Auto (VODKA 0.8.1).
+pub(crate) fn ultrawide_display(ultrawide: bool, display: Option<(u32, u32)>) -> Option<(u32, u32)> {
+    display.filter(|(width, height)| {
+        ultrawide && (640..=7680).contains(width) && (360..=4320).contains(height)
+    })
+}
+
+/// The output size of an Auto resolution, matching outputSize in controls.ts.
+pub(crate) fn auto_output(console: &str, ultrawide: bool, display: Option<(u32, u32)>) -> String {
+    match ultrawide_display(ultrawide, display) {
+        Some((width, height)) => format!("{width}x{height}"),
+        None => default_resolution(console, display).into(),
+    }
+}
+
 // Keep the ordering policy in sync with outputSize in controls.ts.
 pub(crate) fn default_resolution(console: &str, display: Option<(u32, u32)>) -> &'static str {
     let x = console == "series-x";

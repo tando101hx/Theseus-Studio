@@ -12,11 +12,12 @@ export const groups: Partial<Record<SettingsTab, Group[]>> = {
   graphics: [
     ['Preset', ['preset', 'console']],
     ['Image quality', ['upscaler', 'upscaler_mode', 'upscaler_sharpener', 'upscaler_sharpening']],
-    ['Ray tracing & lighting', ['ray_tracing', 'host_ray_tracing', 'global_illumination_quality', 'reflection_quality', 'ssro_sample_count']],
+    ['Ray tracing & lighting', ['ray_tracing', 'host_ray_tracing', 'global_illumination_quality', 'reflection_quality', 'ssro_sample_count', 'exposure']],
     ['Frame generation', ['frame_generation', 'frame_generator']],
-        ['Detail', ['texture_detail', 'draw_scale', 'crowd_density', 'traffic_density']],
+    ['Performance', ['antilag2', 'antilag2_max_fps', 'fps_mode', 'picture_mode', 'fsr_version', 'fsr_hudless', 'anisotropy']],
+    ['Detail', ['texture_detail', 'draw_scale', 'crowd_density', 'traffic_density']],
     ['Effects', ['motion_blur', 'depth_of_field', 'vignette', 'aim_vignette', 'dark_edges', 'heat_haze']],
-      ],
+  ],
   display: [
     ['Screen', ['display_mode', 'resolution', 'ultrawide', 'vsync', 'frame_rate']],
     ['Brightness and HDR', ['gamma', 'hdr', 'hdr_peak_brightness', 'hdr_paper_white', 'hdr_black_level', 'hdr_brightness']],
@@ -25,12 +26,11 @@ export const groups: Partial<Record<SettingsTab, Group[]>> = {
   controls: [
     ['Mouse', ['nativeAim', 'aimSensitivity', 'sensitivity', 'invertY', 'menuMouse', 'wheelWeaponSwitch']],
     ['Keyboard', ['keybinds', 'prompts', 'nativeActions', 'autoPadLayout', 'keyboardDriving', 'vehicleAutoCenter', 'sprintMode']],
-    ['Controller', ['dsInput', 'dsTriggers', 'dsTriggerStrength', 'dsTriggerStrengthLeft', 'dsTriggerStrengthRight', 'dsHapticsGainDb', 'dsHaptics', 'dsLightbar', 'left_stick_sensitivity', 'left_stick_curve', 'right_stick_sensitivity', 'right_stick_curve']],
+    ['Controller', ['dsInput', 'dsTriggers', 'dsTriggerStrengthLeft', 'dsTriggerStrengthRight', 'dsHapticsGainDb', 'dsHaptics', 'dsLightbar', 'left_stick_sensitivity', 'left_stick_curve', 'right_stick_sensitivity', 'right_stick_curve']],
   ],
   game: [
-    ['General', ['gameLanguage', 'skipIntro']],
+    ['General', ['gameLanguage', 'skipIntro', 'discord_presence', 'autoMinimize']],
     ['Camera', ['first_person', 'first_person_fov']],
-    ['Fixes', ['weatherFix', 'rainFix', 'rain_fix']],
     ['Owned content', ['ultimateEdition', 'viceCityPack']],
   ],
   launcher: [
@@ -41,10 +41,8 @@ export const groups: Partial<Record<SettingsTab, Group[]>> = {
   advanced: [
     ['Rendering', ['scaling_mode', 'taa', 'motion_blur_scale', 'motion_blur_limit']],
     ['Performance', ['asyncCompute', 'subrenderWorkers', 'prepareMode', 'lazyPipelines', 'gpuCrashDiagnostics']],
-    ['Memory', ['cardBudget', 'streamBudget', 'keptMipsMb', 'mipBias', 'dstorageCacheGb']],
+    ['Memory', ['cardBudget', 'streamBudget', 'keptMipsMb', 'mipBias', 'dstorageCacheGb', 'vram_target', 'kept_mips', 'inflate_cache']],
     ['Presentation', ['allowTearing', 'sync_interval']],
-    ['Theseus extras', ['picture_mode', 'ray_tracing', 'host_ray_tracing', 'exposure', 'antilag2', 'antilag2_max_fps', 'fsr_version', 'fsr_hudless', 'anisotropy', 'fps_mode', 'discord_presence', 'skip_intro', 'weather_fix', 'vram_target', 'kept_mips', 'inflate_cache', 'pad_a', 'pad_b', 'pad_x', 'pad_y', 'pad_lb', 'pad_rb', 'pad_ls', 'pad_rs', 'pad_view', 'pad_menu', 'pad_up', 'pad_down', 'pad_left', 'pad_right']],
-    ['DualSense extras', ['ds_strength_left', 'ds_strength_right', 'haptics_gain_db', 'ds_triggers', 'ds_haptics', 'ds_lightbar']],
     ['Overrides', ['experimental', 'shaderReplace', 'driverProfile']],
   ],
 }

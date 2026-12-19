@@ -438,14 +438,18 @@ fn build_for_adapter(
     } else if runtime == DlssFg::Int8 {
         child.env("BOGDY_DLSS_INT8_FG", "1");
     }
-    let output = if launch.resolution == DEFAULT {
-        crate::hardware::default_resolution(&launch.console, display)
+    // VODKA 0.8.1: with Auto and Ultrawide the game fills the display at its
+    // own size and applies uw-options.ini; a requested size would replace both.
+    let output = if launch.resolution != DEFAULT {
+        Some(launch.resolution.as_str())
+    } else if crate::hardware::ultrawide_display(launch.ultrawide, display).is_some() {
+        None
     } else {
-        &launch.resolution
+        let size = crate::hardware::default_resolution(&launch.console, display);
+        let base = crate::hardware::default_resolution(&launch.console, None);
+        (size != base).then_some(size)
     };
-    if launch.resolution != DEFAULT
-        || output != crate::hardware::default_resolution(&launch.console, None)
-    {
+    if let Some(output) = output {
         let resolution = SETTINGS.iter().find(|def| def.key == "resolution").unwrap();
         child.env(resolution.env.unwrap(), output);
     }
@@ -547,14 +551,10 @@ fn build_for_adapter(
     if !launch.async_compute {
         child.env("BOGDY_ASYNC_COMPUTE", "0");
     }
-    if launch.weather_fix {
-        child.env("BOGDY_WEATHER_FIX", "1");
-    }
-    if kind == Kind::Play && launch.rain_fix {
-        child.env("BOGDY_RAIN_FIX", "1");
-    } else {
-        child.env_remove("BOGDY_RAIN_FIX");
-    }
+    // Theseus 2.1: the experimental dynamic-weather and rain fixes flash the
+    // sky and hide the clouds; never pass them to the engine.
+    child.env_remove("BOGDY_WEATHER_FIX");
+    child.env_remove("BOGDY_RAIN_FIX");
     // DualSense: left unset when on, so they turn on only while a PlayStation
     // pad is connected (`1` would force the PS5 rumble curve on Xbox pads too).
     if !launch.ds_triggers {

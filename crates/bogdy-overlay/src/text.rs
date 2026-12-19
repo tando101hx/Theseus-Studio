@@ -59,8 +59,26 @@ impl Face {
     }
 }
 
+/// A system CJK typeface for the translated (zh-CN) in-game menus. Read once
+/// from the Windows font folder; when none is found, those glyphs show `?`.
+fn cjk_font() -> Option<&'static FontRef<'static>> {
+    static FONT: LazyLock<Option<FontRef<'static>>> = LazyLock::new(|| {
+        let root = std::path::PathBuf::from(std::env::var_os("WINDIR")?);
+        for name in ["simhei.ttf", "Deng.ttf", "msyh.ttc", "simsun.ttc"] {
+            let path = root.join("Fonts").join(name);
+            let Ok(bytes) = std::fs::read(&path) else { continue };
+            let leaked: &'static [u8] = Box::leak(bytes.into_boxed_slice());
+            if let Ok(font) = FontRef::try_from_slice(leaked) {
+                return Some(font);
+            }
+        }
+        None
+    });
+    FONT.as_ref()
+}
+
 enum Mark {
-    Glyph(GlyphId),
+    Glyph { glyph: GlyphId, cjk: bool },
     Arrow { left: bool },
 }
 
@@ -68,45 +86,71 @@ enum Mark {
 // at paint time, so changing the output scale cannot change a line break.
 #[derive(Clone, Copy)]
 struct Pen {
-    font: &'static FontRef<'static>,
-    unit: f32,
+    style: TextStyle,
     tracking: f32,
-    previous: Option<GlyphId>,
+    previous: Option<(GlyphId, bool)>,
     advance: f32,
 }
 
 impl Pen {
     fn new(style: TextStyle) -> Self {
         Self {
-            font: style.face.font(),
-            unit: style.size.max(0.0) / EM,
-            tracking: if style.face == Face::ItalicBlack { -0.01 * EM } else { 0.0 },
+            style,
+            tracking: if style.face == Face::ItalicBlack { -0.01 } else { 0.0 },
             previous: None,
             advance: 0.0,
         }
     }
 
     fn width(&self) -> f32 {
-        self.advance * self.unit
+        self.advance
+    }
+
+    fn scale(font: &FontRef<'static>, style: TextStyle) -> f32 {
+        let em = font.units_per_em().unwrap_or(EM);
+        style.size.max(0.0) / em
     }
 
     fn push(&mut self, c: char) -> (Mark, f32) {
+        let latin = self.style.face.font();
         if matches!(c, '←' | '→') {
-            let x = self.width();
+            let x = self.advance;
             self.previous = None;
-            self.advance += EM;
+            self.advance += self.style.size.max(0.0);
             return (Mark::Arrow { left: c == '←' }, x);
         }
-        let mut id = self.font.glyph_id(c);
+        let mut id = latin.glyph_id(c);
+        let mut cjk = false;
+        let mut font = latin;
+        if id.0 == 0
+            && let Some(f) = cjk_font()
+        {
+            let other = f.glyph_id(c);
+            if other.0 != 0 {
+                id = other;
+                cjk = true;
+                font = f;
+            }
+        }
         if id.0 == 0 {
-            id = self.font.glyph_id('?');
+            id = latin.glyph_id('?');
+            cjk = false;
+            font = latin;
         }
-        if let Some(previous) = self.previous.replace(id) {
-            self.advance += self.font.kern_unscaled(previous, id) + self.tracking;
+        let scale = Self::scale(font, self.style);
+        if let Some((previous, was_cjk)) = self.previous.replace((id, cjk))
+            && was_cjk == cjk
+        {
+            self.advance += font.kern_unscaled(previous, id) * scale;
         }
-        let x = self.width();
-        self.advance += self.font.h_advance_unscaled(id);
-        (Mark::Glyph(id), x)
+        // The glyph's left edge, then its advance.
+        let x = self.advance;
+        self.advance += font.h_advance_unscaled(id) * scale;
+        // Tracking is a fraction of the em, in design units.
+        if !cjk {
+            self.advance += self.tracking * self.style.size.max(0.0);
+        }
+        (Mark::Glyph { glyph: id, cjk }, x)
     }
 }
 
@@ -187,6 +231,7 @@ pub fn baseline(middle: f32, style: TextStyle) -> f32 {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Key {
     face: Face,
+    cjk: bool,
     size_bits: u32,
     glyph: GlyphId,
     quarter: u8,
@@ -202,9 +247,10 @@ struct Mask {
 
 impl Mask {
     fn rasterize(key: Key) -> Self {
-        let font = key.face.font();
+        let font = if key.cjk { cjk_font().unwrap_or_else(|| key.face.font()) } else { key.face.font() };
         // ab_glyph's scale is ascent minus descent, not the em size.
-        let scale = f32::from_bits(key.size_bits) * font.height_unscaled() / EM;
+        let scale = f32::from_bits(key.size_bits) * font.height_unscaled()
+            / font.units_per_em().unwrap_or(EM);
         let glyph = key.glyph.with_scale_and_position(scale, point(f32::from(key.quarter) * 0.25, 0.0));
         let Some(outline) = font.outline_glyph(glyph) else {
             return Self::default(); // Spaces.
@@ -285,6 +331,73 @@ fn arrow(canvas: &mut Canvas, at: Point, size: f32, left: bool, colour: Rgb) {
     canvas.polygon(&points, colour);
 }
 
+/// Simplified Chinese for the F9 performance panel phrases, active when the
+/// overlay language is Chinese. Unknown phrases are left unchanged.
+pub fn localize(text: &str) -> String {
+    if !crate::chinese() {
+        return text.to_owned();
+    }
+    let t = match text {
+        "FPS" => "帧率",
+        "real FPS" => "实际帧率",
+        "Frame time" => "帧时间",
+        "Real frame time" => "实际帧时间",
+        "1% low" => "1% 最低",
+        "0.1% low" => "0.1% 最低",
+        "Longest, last minute" => "近 1 分钟最长帧",
+        "VRAM" => "显存",
+        "GPU" => "GPU",
+        "CPU" => "CPU",
+        "Whole PC" => "整机",
+        "Busiest thread" => "最忙线程",
+        "RAM" => "内存",
+        "Copied per frame" => "每帧拷贝",
+        "Windows budget" => "Windows 预算",
+        "Shared memory" => "共享内存",
+        "Reflex Frame Warp" => "Reflex 帧变换",
+        "Input age" => "输入延迟",
+        "Warp GPU time" => "变换 GPU 耗时",
+        "Pipelines" => "管线",
+        "In progress" => "进行中",
+        "Frame gen" => "帧生成",
+        "Streamed" => "流式纹理",
+        "Textures" => "纹理",
+        "Ray Reconstruction" => "光线重建",
+        "Frame generation" => "帧生成",
+        "Ray tracing" => "光追",
+        "Other" => "其他",
+        _ => text,
+    };
+    if t != text {
+        return t.to_owned();
+    }
+    // Advisor lines with numbers: translate the fixed prefix, keep the figure.
+    for (en, zh) in [
+        ("GPU is the limit", "GPU 是瓶颈"),
+        ("CPU is the limit", "CPU 是瓶颈"),
+        ("VRAM is full", "显存已满"),
+        ("VRAM nearly full", "显存接近满载"),
+        ("Preparing shaders", "正在准备着色器"),
+        ("System memory is low", "内存不足"),
+        ("Shared GPU memory is low", "共享显存不足"),
+        ("Shared GPU memory nearly full", "共享显存接近满载"),
+        ("Turn off Neural Rendering", "关闭神经渲染"),
+        ("Turn on frame generation", "开启帧生成"),
+        ("Turn on upscaling", "开启超分辨率"),
+        ("Lower the upscaling mode", "降低超分辨率模式"),
+        ("Lower the texture quality", "降低纹理质量"),
+        ("Raise the frame rate limit in F10", "在 F10 中提高帧率上限"),
+        ("Close background apps", "关闭后台程序"),
+        ("busy", "占用"),
+        ("Lower graphics won't help", "降低画质无效"),
+    ] {
+        if let Some(rest) = text.strip_prefix(en) {
+            return format!("{zh}{rest}");
+        }
+    }
+    text.to_owned()
+}
+
 /// Draws `text` with its baseline's left end at `at`; its width.
 pub(crate) fn draw(canvas: &mut Canvas, at: Point, text: &str, style: TextStyle, colour: Rgb) -> f32 {
     let scale = canvas.scale();
@@ -300,10 +413,11 @@ pub(crate) fn draw(canvas: &mut Canvas, at: Point, text: &str, style: TextStyle,
             let (mark, offset) = pen.push(c);
             let x = at.x + offset;
             match mark {
-                Mark::Glyph(glyph) => {
+                Mark::Glyph { glyph, cjk } => {
                     let quarters = (x * scale * 4.0).round() as i32;
                     let key = Key {
                         face: style.face,
+                        cjk,
                         size_bits: pixels.to_bits(),
                         glyph,
                         quarter: quarters.rem_euclid(4) as u8,

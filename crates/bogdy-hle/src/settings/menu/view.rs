@@ -82,6 +82,9 @@ pub(super) fn build(s: &mut State) -> SettingsView {
     if std::mem::take(&mut s.menu.reveal) && item.is_some() {
         view.scroll = view.scroll_to(selected);
     }
+    if bogdy_core::i18n::language() == "zh-CN" {
+        zh::apply(&mut view);
+    }
     s.menu.positions[page].scroll = view.scroll;
     view
 }

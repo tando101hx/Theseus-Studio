@@ -46,14 +46,12 @@ fn gb(mib: i64) -> f32 {
 
 fn measure(hw: &Hardware, config: &Config, values: &Values, observed: i64) -> ConfigFit {
     let opt = &config.launch;
+    let display = hw.display_width.zip(hw.display_height);
     let output = match opt.resolution.as_str() {
-        "default" => crate::hardware::default_resolution(
-            &opt.console,
-            hw.display_width.zip(hw.display_height),
-        ),
-        other => other,
+        "default" => crate::hardware::auto_output(&opt.console, opt.ultrawide, display),
+        other => other.into(),
     };
-    let mut s = vram::Settings::from_choices(&opt.console, output, |key| {
+    let mut s = vram::Settings::from_choices(&opt.console, &output, |key| {
         values.get(key).cloned().unwrap_or_else(|| "default".into())
     });
     s.dlss_preset.clone_from(&opt.dlss_preset);

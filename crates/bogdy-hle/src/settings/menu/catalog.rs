@@ -15,11 +15,10 @@ pub(super) enum Tab {
     Controls,
     KeyBindings,
     Advanced,
-    Theseus,
 }
 
 impl Tab {
-    pub(super) const ALL: [Tab; 6] = [Self::Graphics, Self::Display, Self::Controls, Self::KeyBindings, Self::Advanced, Self::Theseus];
+    pub(super) const ALL: [Tab; 5] = [Self::Graphics, Self::Display, Self::Controls, Self::KeyBindings, Self::Advanced];
 
     pub(super) fn name(self) -> &'static str {
         match self {
@@ -28,7 +27,6 @@ impl Tab {
             Self::Controls => "Controls",
             Self::KeyBindings => "Key bindings",
             Self::Advanced => "Advanced",
-            Self::Theseus => "Theseus",
         }
     }
 }
@@ -52,60 +50,62 @@ const fn group(title: &'static str, items: &'static [Item]) -> Group {
 
 pub(super) fn groups(tab: Tab) -> &'static [Group] {
     match tab {
-        Tab::Graphics => &[IMAGE, SMOOTHNESS, DETAIL, EFFECTS, EXPERIMENTAL],
-        Tab::Display => &[SCREEN, BRIGHTNESS, CAMERA, OVERLAYS],
+        Tab::Graphics => &[IMAGE, SMOOTHNESS, RT_LOOK, DETAIL, EFFECTS, EXPERIMENTAL],
+        Tab::Display => &[SCREEN, BRIGHTNESS, CAMERA, OVERLAYS, INTERFACE],
         Tab::Controls => CONTROLS,
         Tab::KeyBindings => BINDINGS,
-        Tab::Advanced => &[RENDERING, OVERRIDES, SHADOWS, LIGHTING, WATER, TEXTURES, WORLD],
-        Tab::Theseus => &[THESEUS],
+        Tab::Advanced => &[RENDERING, EXTRAS, SHADOWS, LIGHTING, WATER, TEXTURES, WORLD, LAUNCHER],
     }
 }
 
 
-/// Theseus 2.0: options restored from 1.x on the 0.8.0 base (switches, exposure,
-/// ray-tracing preset, picture mode, DualSense, gamepad remap, launcher readouts).
-const THESEUS: Group = Group {
-    title: "Theseus 2.0",
-    note: Some("Restored from Theseus 1.x: frame generation and upscaler switches, exposure, ray tracing preset, DualSense, gamepad remap."),
-    major: true,
+/// Restored 1.x look options: ray tracing, picture mode, exposure and upscaler switches.
+const RT_LOOK: Group = Group {
+    title: "Ray tracing and look",
+    note: Some("Restored Theseus options: ray-tracing preset, picture mode, exposure, FSR and upscaling switches."),
+    major: false,
     items: &[
-        Item::Option("language"),
-        Item::Option("picture_mode"),
         Item::Option("ray_tracing"),
         Item::Option("host_ray_tracing"),
+        Item::Option("picture_mode"),
         Item::Option("exposure"),
-        Item::Option("vsync"),
-        Item::Option("antilag2"),
-        Item::Option("antilag2_max_fps"),
         Item::Option("fsr_version"),
         Item::Option("fsr_hudless"),
-        Item::Option("dlss_preset"),
         Item::Option("anisotropy"),
-        Item::Option("nvapi_cvv"),
-        Item::Option("fps_mode"),
-        Item::Option("weather_fix"),
-        Item::Option("skip_intro"),
-        Item::Option("discord_presence"),
-        Item::Option("ultrawide"),
-        Item::Option("ds_triggers"),
-        Item::Option("ds_haptics"),
-        Item::Option("ds_lightbar"),
-        Item::Option("ds_strength_left"),
-        Item::Option("ds_strength_right"),
-        Item::Option("haptics_gain_db"),
-        Item::Option("pad_a"), Item::Option("pad_b"), Item::Option("pad_x"), Item::Option("pad_y"),
-        Item::Option("pad_lb"), Item::Option("pad_rb"), Item::Option("pad_ls"), Item::Option("pad_rs"),
-        Item::Option("pad_view"), Item::Option("pad_menu"), Item::Option("pad_up"), Item::Option("pad_down"),
-        Item::Option("pad_left"), Item::Option("pad_right"),
-        Item::Option("vram_target"), Item::Option("kept_mips"), Item::Option("inflate_cache"),
     ],
 };
 
-const OVERRIDES: Group = Group {
-    title: "Engine overrides",
-    note: Some("Console settings that were never tested on PC. Some do nothing, and some can break the picture."),
-    major: true,
-    items: &[],
+/// Restored 1.x performance switches.
+const EXTRAS: Group = Group {
+    title: "Performance and system",
+    note: Some("Restored Theseus options: Anti-Lag 2, FPS mode, dynamic weather fix, Discord and NVIDIA switches."),
+    major: false,
+    items: &[
+        Item::Option("antilag2"),
+        Item::Option("antilag2_max_fps"),
+        Item::Option("fps_mode"),
+        Item::Option("discord_presence"),
+        Item::Option("dlss_preset"),
+        Item::Option("nvapi_cvv"),
+    ],
+};
+
+const INTERFACE: Group = Group {
+    title: "Interface",
+    note: Some("Overlay and menu language."),
+    major: false,
+    items: &[Item::Option("language")],
+};
+
+const LAUNCHER: Group = Group {
+    title: "Launcher readouts",
+    note: Some("Values the launcher passes at start (read-only here)."),
+    major: false,
+    items: &[
+        Item::Option("vram_target"),
+        Item::Option("kept_mips"),
+        Item::Option("inflate_cache"),
+    ],
 };
 
 const CONTROLS: &[Group] = &[
@@ -123,7 +123,25 @@ const CONTROLS: &[Group] = &[
     ]),
     group("Driving", &[Item::Control(Id::KeyboardDriving), Item::Control(Id::VehicleAutoCenter)]),
     CONTROLLER,
+    DUALSHOCK,
+    GAMEPAD,
 ];
+
+const DUALSHOCK: Group = group("DualSense", &[
+    Item::Option("ds_triggers"),
+    Item::Option("ds_haptics"),
+    Item::Option("ds_lightbar"),
+    Item::Option("ds_strength_left"),
+    Item::Option("ds_strength_right"),
+    Item::Option("haptics_gain_db"),
+]);
+
+const GAMEPAD: Group = group("Gamepad remap", &[
+    Item::Option("pad_a"), Item::Option("pad_b"), Item::Option("pad_x"), Item::Option("pad_y"),
+    Item::Option("pad_lb"), Item::Option("pad_rb"), Item::Option("pad_ls"), Item::Option("pad_rs"),
+    Item::Option("pad_view"), Item::Option("pad_menu"), Item::Option("pad_up"), Item::Option("pad_down"),
+    Item::Option("pad_left"), Item::Option("pad_right"),
+]);
 
 // Resolve names at compile time so rearranging mnk::CONTROLS cannot move a binding to the wrong group.
 const fn bind(key: &str) -> Item {
@@ -285,6 +303,12 @@ options! {
             "The game sets this once when it starts. Change it in the launcher before you play."),
         "frame_rate" => row("Frame rate limit",
             "A steady lower limit can feel smoother than a higher frame rate that jumps around."),
+        "ultrawide" => row("Ultrawide",
+            "Picture, HUD and menus in the screen's shape. The launcher's On or Off wins over this."),
+        "vsync" => row("V-Sync",
+            "Presents at the display's refresh. Off presents at once, tearing allowed where the display can."),
+        "skip_intro" => row("Skip intro videos",
+            "The opening videos at start end at once and the game goes straight on."),
     }
     BRIGHTNESS("Brightness and HDR") {
         "gamma" => row("Gamma", "Higher values look darker.").slider().when(|v| v("hdr") == 0.0),
@@ -596,8 +620,11 @@ mod tests {
 
     #[test]
     fn every_setting_and_control_appears_once_with_short_distinct_copy() {
+        // Theseus 2.1: the experimental dynamic-weather fix flashes the sky and
+        // hides the clouds, so it is hidden from F10 until fixed.
+        const HIDDEN: &[&str] = &["weather_fix"];
         let mut expected: Vec<_> = definitions()
-            .filter(|s| (!s.at_launch() && !s.ini_only()) || s.key == "resolution")
+            .filter(|s| ((!s.at_launch() && !s.ini_only()) || s.key == "resolution") && !HIDDEN.contains(&s.key))
             .map(|s| Item::Option(s.key))
             .collect();
         expected.extend([

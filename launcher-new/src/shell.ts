@@ -183,7 +183,7 @@ function updateSystemBadge(): void {
   const tab = el('tab-System')
   if (!badge || !tab) return
   const checks = state.setupChecks.filter(check => check.status === 'bad' || check.status === 'warn').length
-  const runtimes = state.runtimesChecked ? selectedRuntimes().pending.length : 0
+  const runtimes = 0
   badge.hidden = checks + runtimes === 0
   badge.textContent = String(checks + runtimes)
   if (badge.hidden) {
@@ -404,7 +404,7 @@ function applyTokenColorChange(tokenKey: string, hexValue: string, fromCoreAccen
 
 const primary: Tab[] = ['Settings', 'Saves', 'Mods', 'System']
 const subTabs: Partial<Record<Tab, string[]>> = {
-  System: ['Health', 'Runtimes', 'Logs'],
+  System: ['Health', 'Logs'],
 }
 
 function primaryTab(): Tab {
@@ -977,7 +977,7 @@ function mountShell(): void {
   listenForClose()
   window.addEventListener('resize', fitShell)
   void document.fonts.ready.then(fitShell)
-  const brandMark = `<svg class="brand-mark" xmlns="http://www.w3.org/2000/svg" viewBox="588 545 360 363" width="30" height="30" aria-hidden="true" data-tauri-drag-region><g class="mark" fill="var(--accent, #ff7412)"><mask id="dawn-brand-cut" maskUnits="userSpaceOnUse" x="588" y="545" width="360" height="363"><rect x="588" y="545" width="360" height="363" fill="white"/><path fill="black" class="ink" d="M622 644Q615 621 636 621H690Q708 621 715 640L766 780L825 655Q852 585 916 612Q929 619 922 632Q858 618 835 671Q882 637 907 666Q868 655 814 716Q865 681 893 696Q853 696 798 766Q830 734 875 732L818 841Q807 861 790 861H749Q721 861 708 831Z"/></mask><path mask="url(#dawn-brand-cut)" d="M588 630Q588 545 673 545H863Q948 545 948 630V823Q948 908 863 908H673Q588 908 588 823Z"/></g></svg>`
+  const brandMark = `<svg class="brand-mark" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="30" height="30" aria-hidden="true" data-tauri-drag-region><rect x="6" y="6" width="108" height="108" rx="24" fill="var(--accent, #ffffff)"/><path d="M32 34h56v14H66v44H54V48H32Z" fill="var(--accent-fg, #0b0b0b)"/></svg>`
   app.innerHTML = `
     <div class="app-frame" id="app-frame">
       <div class="titlebar" data-tauri-drag-region>
@@ -998,7 +998,7 @@ function mountShell(): void {
           </button>`).join('')}
         </nav>
         <div class="grow" data-tauri-drag-region></div>
-        <div class="rail-links" hidden></div>
+        <div class="rail-links"><span class="qq-group" title="QQ群">QQ群 1138264746</span></div>
       </header>
       <div id="section-tabs" class="tabs" hidden></div>
       <main class="canvas" id="canvas">

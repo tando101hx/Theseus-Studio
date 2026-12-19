@@ -712,7 +712,9 @@ function renderPathSettingRow(key: keyof Paths): string {
 
 // Theseus 2.0: NVIDIA-only / runtime-download options hidden from the launcher.
 const HIDDEN_KEYS = new Set(['dlssPreset', 'dlssInt8', 'useMfgUnlocker', 'mfgUnlocker', 'reflex', 'frame_warp', 'frame_warp_reach',
-  'ray_reconstruction', 'neural_rendering', 'neural_rendering_scale', 'dlss_preset', 'nvapi_cvv', 'autoRuntimes'])
+  'ray_reconstruction', 'neural_rendering', 'neural_rendering_scale', 'dlss_preset', 'nvapi_cvv', 'autoRuntimes',
+  // Theseus 2.1: the experimental dynamic-weather / rain fixes break clouds and flash the sky; hidden until fixed.
+  'weatherFix', 'rainFix', 'rain_fix', 'weather_fix'])
 
 function renderFieldByKey(key: string): string {
   if (HIDDEN_KEYS.has(key)) return ''

@@ -9,7 +9,7 @@ html, body {
   z-index: 9999;
   display: grid;
   place-items: center;
-  background: linear-gradient(180deg, var(--bg-elevated, #141210), var(--bg, #0c0b0a) 55%);
+  background: linear-gradient(180deg, var(--bg-elevated, #131313), var(--bg, #0b0b0b) 55%);
   opacity: 1;
 }
 
@@ -36,8 +36,8 @@ html, body {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .boot-splash:not(.is-playing) .dawn-sky,
-  .boot-splash:not(.is-playing) .boot-splash-word {
+  .boot-splash.is-leaving {
     opacity: 0;
+    transition: opacity 180ms ease;
   }
 }

@@ -434,6 +434,8 @@ fn ours(def: &Setting, value: Option<f64>) {
                 Switch::Language if !cfg!(test) => {
                     let env = std::env::var(switch.var()).ok();
                     bogdy_core::i18n::set_language(env.as_deref().or(text));
+                    bogdy_overlay::set_locale(Some(bogdy_core::i18n::language()));
+                    tracing::info!(language = bogdy_core::i18n::language(), "overlay language");
                 }
                 Switch::AntiLag2 | Switch::AntiLag2MaxFps => bogdy_gpu::antilag::changed(),
                 Switch::FpsMode => {
@@ -655,6 +657,16 @@ pub fn load(path: PathBuf) {
         }
     }
     bogdy_gpu::cardmem::observe_settings(&path, vram_choices);
+    // The overlay translates before the title applies its settings block:
+    // settle the language now from the file's value or from BOGDY_LANGUAGE.
+    let language = opts
+        .iter()
+        .find(|o| o.def.key == "language")
+        .map(|o| o.written().and_then(|v| o.def.choices.iter().find(|c| (c.value - v).abs() < 1e-4)).map(|c| c.text))
+        .unwrap_or(None);
+    let env = std::env::var("BOGDY_LANGUAGE").ok();
+    bogdy_core::i18n::set_language(env.as_deref().or(language));
+    bogdy_overlay::set_locale(Some(bogdy_core::i18n::language()));
     install(path, file, opts);
     apply_pad_defaults();
 }
