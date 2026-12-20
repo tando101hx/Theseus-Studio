@@ -18,7 +18,8 @@ fn centered(canvas: &mut Canvas, rect: Rect, label: &str, style: TextStyle, colo
     canvas.text(Point::new(x, y), &label, style, colour);
 }
 
-/// The Theseus mark: a rounded accent tile with a bold "T", `size` wide.
+/// The Theseus mark: a rounded accent tile with the slanted T (the same
+/// outline the launcher icon, splash and in-game logo use), `size` wide.
 pub fn logo(canvas: &mut Canvas, theme: &Theme, at: Point, size: f32) {
     if !size.is_finite() || size <= 0.0 {
         return;
@@ -26,11 +27,14 @@ pub fn logo(canvas: &mut Canvas, theme: &Theme, at: Point, size: f32) {
     let rect = Rect::new(at.x, at.y, size, size);
     let radius = (size * 0.22).min(8.0);
     canvas.rounded(rect, radius, theme.accent);
-    let style = TextStyle::new(Face::ItalicBlack, size * 0.72);
-    let label = "T";
-    let x = rect.center().x - text::measure(label, style) / 2.0;
-    let y = text::baseline(rect.center().y, style);
-    canvas.text(Point::new(x, y), label, style, theme.on_accent);
+    // Glyph outline in a 120-unit square (ItalicBlack "T" centered in the tile).
+    const T: [(f32, f32); 9] = [
+        (47.09, 86.67), (54.01, 47.56), (32.71, 47.56), (35.27, 33.17), (96.39, 33.17),
+        (93.90, 47.56), (72.60, 47.56), (65.75, 86.67), (47.09, 86.67),
+    ];
+    let unit = size / 120.0;
+    let points: Vec<Point> = T.iter().map(|&(x, y)| Point::new(at.x + x * unit, at.y + y * unit)).collect();
+    canvas.polygon(&points, theme.on_accent);
 }
 
 const CAP_STYLE: TextStyle = TextStyle::new(Face::SemiBold, 12.0);

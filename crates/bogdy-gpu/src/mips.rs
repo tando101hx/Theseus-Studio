@@ -5168,7 +5168,8 @@ mod kept_limit_tests {
         use super::movable_pools;
         const B: u64 = 32 << 20;
         assert!(!movable_pools(8 * B, 4 * B, B, 0, true));
-        assert!(!movable_pools(8 * B, 6 * B, B, B, true));
+        assert!(movable_pools(8 * B, 6 * B, B, B, true));
+        assert!(!movable_pools(8 * B, 6 * B, B, B, false));
         assert!(!movable_pools(40 * B, 37 * B, B, B, false));
         assert!(movable_pools(40 * B, 37 * B, B, B, true));
         assert!(movable_pools(8 * B, 4 * B, B, B, false));

@@ -149,8 +149,6 @@ pub enum Switch {
     WeatherFix,
     /// The finished picture's exposure offset in EV (`bogdy_gpu::planes`).
     Exposure,
-    /// Discord Rich Presence (`bogdy_hle::discord`), on by default.
-    DiscordPresence,
     /// The intro videos skipped (`bogdy_hle::modules::bink`).
     SkipIntro,
     /// FPS mode (`bogdy_hle` population): off, on, max.
@@ -195,7 +193,6 @@ impl Switch {
             Switch::HapticsGainDb => "BOGDY_HAPTICS_GAIN_DB",
             Switch::WeatherFix => "BOGDY_WEATHER_FIX",
             Switch::Exposure => "BOGDY_EXPOSURE",
-            Switch::DiscordPresence => "VICTORY_DISCORD_PRESENCE",
             Switch::SkipIntro => "VICTORY_SKIP_INTRO",
             Switch::FpsMode => "BOGDY_FPS_MODE",
             Switch::NvapiCvv => "BOGDY_CVV",
@@ -218,10 +215,9 @@ impl Switch {
             Switch::DsHaptics => Some("auto"),
             Switch::DsLightbar => Some("game"),
             Switch::DsStrengthLeft => Some("strong"),
-            Switch::DsStrengthRight => Some("medium"),
-            Switch::HapticsGainDb => Some("8"),
+            Switch::DsStrengthRight => Some("strong"),
+            Switch::HapticsGainDb => Some("20"),
             Switch::WeatherFix | Switch::SkipIntro => Some("off"),
-            Switch::DiscordPresence => Some("on"),
             Switch::Exposure => Some("0.0"),
             Switch::FpsMode | Switch::NvapiCvv => Some("off"),
             Switch::PadButton(n) => Some(PAD_BUTTON_NAMES[n as usize]),
@@ -1264,18 +1260,6 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("BOGDY_WEATHER_FIX"),
     },
     Setting {
-        key: "discord_presence",
-        page: Page::Picture,
-        label: "Discord Rich Presence",
-        about: "Shows on your Discord profile that you play THESEUS. Local only: it speaks to the Discord app on this PC through its pipe (needs PowerShell 7), no other network.",
-        // bogdy_hle::discord: the engine owns the presence while the title
-        // runs (the launcher sets none); VICTORY_DISCORD_PRESENCE=0 wins.
-        target: Target::Switch(Switch::DiscordPresence),
-        choices: SWITCH,
-        when: When::Now,
-        env: Some("VICTORY_DISCORD_PRESENCE"),
-    },
-    Setting {
         key: "skip_intro",
         page: Page::Picture,
         label: "Skip intro videos",
@@ -1365,9 +1349,9 @@ pub const SETTINGS: &[Setting] = &[
         key: "ds_strength_right",
         page: Page::Picture,
         label: "Right trigger strength",
-        about: "Strength of the right trigger's effects on a DualSense: medium (default), strong, weak or off.",
+        about: "Strength of the right trigger's effects on a DualSense: strong (default), medium, weak or off.",
         target: Target::Switch(Switch::DsStrengthRight),
-        choices: &[c("medium", 1.0), c("strong", 0.0), c("weak", 2.0), c("off", 3.0)],
+        choices: &[c("strong", 0.0), c("medium", 1.0), c("weak", 2.0), c("off", 3.0)],
         when: When::Now,
         env: Some("BOGDY_DS_TRIGGER_STRENGTH_R"),
     },
@@ -1375,7 +1359,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "haptics_gain_db",
         page: Page::Picture,
         label: "Haptics strength (dB)",
-        about: "Gain of the DualSense actuator haptics: -24 to +24 dB (default +8). Higher is stronger; 0 is the title's own level.",
+        about: "Gain of the DualSense actuator haptics: -24 to +24 dB (default +20, PS5 level). Higher is stronger; 0 is the title's own level.",
         target: Target::Switch(Switch::HapticsGainDb),
         choices: &[
             c("-12", -12.0), c("-6", -6.0), c("0", 0.0), c("4", 4.0), c("8", 8.0),

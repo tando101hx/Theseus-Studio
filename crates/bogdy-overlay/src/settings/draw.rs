@@ -1,6 +1,6 @@
 use super::layout::*;
 use super::{Control, Row, Setting, SettingsView, Target, SIZE};
-use crate::text::{baseline, fit, measure, Face, TextStyle};
+use crate::text::{self, baseline, fit, measure, Face, TextStyle};
 use crate::widgets::{self, ButtonLook, Stepper};
 use crate::{Canvas, Picture, Point, Rect, Rgb, Theme, Vram};
 
@@ -40,7 +40,8 @@ fn header(c: &mut Canvas, t: &Theme, view: &SettingsView) {
         } else {
             t.muted
         };
-        centred(c, rect.inset(5.0), &view.tabs[i], TAB, colour);
+        let name = text::localize_ui(&view.tabs[i]);
+        centred(c, rect.inset(5.0), &name, TAB, colour);
     }
     let hover = view.hover == Some(Target::Close);
     if hover {
@@ -63,11 +64,12 @@ fn lead(c: &mut Canvas, t: &Theme, view: &SettingsView) {
         let unit = TextStyle::new(Face::ItalicBold, 14.0);
         let number = TextStyle::new(Face::ItalicBlack, 32.0);
         let y = baseline(middle, number);
-        let unit_x = LEAD.right() - measure("FPS", unit);
+        let fps_label = crate::text::localize("FPS");
+        let unit_x = LEAD.right() - measure(&fps_label, unit);
         let digits = format!("{fps:.0}");
         let x = unit_x - 6.0 - measure(&digits, number);
         c.text(Point::new(x, y), &digits, number, t.fg);
-        c.text(Point::new(unit_x, y), "FPS", unit, t.muted);
+        c.text(Point::new(unit_x, y), &fps_label, unit, t.muted);
         width = x - EDGE - 16.0;
     }
     if let Some(limit) = &view.limiter {
@@ -83,7 +85,9 @@ fn lead(c: &mut Canvas, t: &Theme, view: &SettingsView) {
         }
         let y = if detail.is_empty() { middle } else { middle - 9.5 };
         let colour = if limit.urgent { t.warn } else { t.fg };
-        text(c, EDGE, y, &fit(&limit.headline, TITLE, width), TITLE, colour);
+        let headline = crate::text::localize_ui(&limit.headline);
+        let detail = crate::text::localize_ui(&detail);
+        text(c, EDGE, y, &fit(&headline, TITLE, width), TITLE, colour);
         text(c, EDGE, middle + 11.5, &fit(&detail, NOTE, width), NOTE, t.muted);
     }
 }
@@ -104,10 +108,12 @@ fn list(c: &mut Canvas, t: &Theme, view: &SettingsView) {
                     if *major {
                         c.fill(rule(LABEL_X, rect.y, right), t.line);
                     }
-                    text(c, LABEL_X, y, &fit(title, style, right - LABEL_X), style, t.fg);
+                    let title = text::localize_ui(title);
+                    text(c, LABEL_X, y, &fit(&title, style, right - LABEL_X), style, t.fg);
                     let mut y = rect.y + line.note_top;
                     for note in &line.notes {
-                        text(c, LABEL_X, y + NOTE_HEIGHT / 2.0, note, NOTE, t.muted);
+                        let note = text::localize_ui(note);
+                        text(c, LABEL_X, y + NOTE_HEIGHT / 2.0, &note, NOTE, t.muted);
                         y += NOTE_HEIGHT;
                     }
                 }
@@ -128,12 +134,13 @@ fn row(c: &mut Canvas, t: &Theme, view: &SettingsView, i: usize, rect: Rect, set
     }
     let y = rect.center().y;
     let control = control_rect(&setting.control, y);
-    let label = label(setting, control);
+    let mut label = label(setting, control);
+    label.text = text::localize_ui(&label.text);
     text(c, LABEL_X, y, &label.text, LABEL, t.fg);
     if let (Some(tag), Some(bounds)) = (&setting.tag, label.tag) {
         let (line, ink) = if tag.warn { (t.warn, t.warn) } else { (t.line_strong, t.muted) };
         c.outline(bounds, 5.0, 1.0, line);
-        centred(c, bounds.inset(4.0), &tag.text, TAG, ink);
+        centred(c, bounds.inset(4.0), &text::localize_ui(&tag.text), TAG, ink);
     }
     if let Some(dot) = label.dot {
         c.circle(dot, DOT_RADIUS, t.accent);
@@ -148,8 +155,9 @@ fn row(c: &mut Canvas, t: &Theme, view: &SettingsView, i: usize, rect: Rect, set
                 Some(Target::Next(n)) if n == i => 1,
                 _ => 0,
             };
+            let value = text::localize_ui(value);
             let stepper = Stepper {
-                value, pips: (*index, *count), previous: *index > 0, next: *index < count.saturating_sub(1),
+                value: &value, pips: (*index, *count), previous: *index > 0, next: *index < count.saturating_sub(1),
                 hover, selected,
             };
             widgets::stepper(c, t, control, &stepper);
@@ -166,15 +174,23 @@ fn row(c: &mut Canvas, t: &Theme, view: &SettingsView, i: usize, rect: Rect, set
             }
             widgets::slider(c, t, control, *fraction);
             let bounds = slider_value(control);
-            let s = fit(value, VALUE, bounds.width);
+            let value = text::localize_ui(value);
+            let s = fit(&value, VALUE, bounds.width);
             text(c, bounds.right() - measure(&s, VALUE), y, &s, VALUE, t.fg);
         }
         Control::Key { text, listening } => {
             let look = if *listening { ButtonLook::Listening } else { ButtonLook::Key };
-            widgets::button(c, t, control, text, look, pressed, selected);
+            let shown = text::localize_ui(text);
+            widgets::button(c, t, control, &shown, look, pressed, selected);
         }
-        Control::Button(text) => widgets::button(c, t, control, text, ButtonLook::Plain, pressed, selected),
-        Control::Fixed(value) => centred(c, control, value, VALUE, t.muted),
+        Control::Button(text) => {
+            let shown = text::localize_ui(text);
+            widgets::button(c, t, control, &shown, ButtonLook::Plain, pressed, selected);
+        }
+        Control::Fixed(value) => {
+            let shown = text::localize_ui(value);
+            centred(c, control, &shown, VALUE, t.muted);
+        }
     }
 }
 
@@ -190,7 +206,13 @@ fn vram(c: &mut Canvas, t: &Theme, memory: &Vram) {
     text(c, BAR.x, y, &crate::text::localize("VRAM in use"), bold, t.fg);
     let gb = |bytes: u64| bytes as f64 / 1_073_741_824.0;
     let limit = memory.target.unwrap_or(memory.budget);
-    let suffix = if limit == 0 { " GB".into() } else { format!(" of {:.1} GB", gb(limit)) };
+    let suffix = if limit == 0 {
+        " GB".into()
+    } else if crate::chinese() {
+        format!(" / {:.1} GB", gb(limit))
+    } else {
+        format!(" of {:.1} GB", gb(limit))
+    };
     let x = BAR.right() - measure(&suffix, BODY);
     let used = format!("{:.1}", gb(memory.used));
     text(c, x - measure(&used, bold), y, &used, bold, t.fg);
@@ -204,30 +226,33 @@ fn info(c: &mut Canvas, t: &Theme, view: &SettingsView) {
     let x = layout.rect.x + INSET;
     let mut y = layout.title_y + TITLE_HEIGHT / 2.0;
     for title in &layout.title {
-        text(c, x, y, title, TITLE, t.fg);
+        let title = text::localize_ui(title);
+        text(c, x, y, &title, TITLE, t.fg);
         y += TITLE_HEIGHT;
     }
     y = layout.notice_y + NOTE_HEIGHT / 2.0;
     for line in &layout.notice {
-        text(c, x, y, line, BODY, t.warn);
+        let line = text::localize_ui(line);
+        text(c, x, y, &line, BODY, t.warn);
         y += NOTE_HEIGHT;
     }
     y = layout.about_y + NOTE_HEIGHT / 2.0;
     for line in &layout.about {
-        text(c, x, y, line, BODY, t.muted);
+        let line = text::localize_ui(line);
+        text(c, x, y, &line, BODY, t.muted);
         y += NOTE_HEIGHT;
     }
     y = layout.facts_y + NOTE_HEIGHT / 2.0;
     for (label, value) in view.info.facts.iter().take(layout.fact_count) {
-        let label = fit(label, BODY, INNER / 2.0);
+        let label = fit(&text::localize_ui(label), BODY, INNER / 2.0);
         let width = text(c, x, y, &label, BODY, t.muted);
         let style = TextStyle::new(Face::SemiBold, BODY.size);
-        let value = fit(value, style, INNER - width - 14.0);
+        let value = fit(&text::localize_ui(value), style, INNER - width - 14.0);
         text(c, x + INNER - measure(&value, style), y, &value, style, t.fg);
         y += FACT_HEIGHT;
     }
     if let Some(rect) = layout.reset {
-        widgets::button(c, t, rect, RESET, ButtonLook::Plain, view.hover == Some(Target::Reset), false);
+        widgets::button(c, t, rect, &text::localize_ui(RESET), ButtonLook::Plain, view.hover == Some(Target::Reset), false);
     }
 }
 
@@ -240,15 +265,17 @@ fn footer(c: &mut Canvas, t: &Theme, view: &SettingsView) {
     let left = EDGE + text(c, EDGE, y, &version, style, t.muted) + 22.0;
     let mut x = FOOT.right() - EDGE;
     for hint in view.hints.iter().rev() {
-        let start = x - widgets::key_hint_width(hint);
+        let hint = crate::KeyHint { keys: hint.keys.clone(), action: text::localize_ui(&hint.action) };
+        let start = x - widgets::key_hint_width(&hint);
         if start < left {
             break;
         }
-        widgets::key_hint(c, t, Point::new(start, y), hint);
+        widgets::key_hint(c, t, Point::new(start, y), &hint);
         x = start - 15.0;
     }
     if let Some(status) = &view.status {
-        let s = fit(&status.text, style, (x - left - 7.0).max(0.0));
+        let status_text = text::localize_ui(&status.text);
+        let s = fit(&status_text, style, (x - left - 7.0).max(0.0));
         text(c, left, y, &s, style, if status.problem { t.danger } else { t.fg });
     }
 }

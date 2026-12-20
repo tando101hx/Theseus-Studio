@@ -368,13 +368,29 @@ impl Types {
         old: &[Option<Patch>; 2],
         cache: &mut MappedCache,
     ) -> Option<Plan> {
-        let (prev, a) = self.sample(usize::try_from(blend.prev).ok()?, old, cache)?;
-        let (next, b) = if blend.next == -1 || blend.next == blend.prev {
-            (prev, None)
+        let interp = sanitize_interp(blend.interp);
+        // Never swap a zero/near-zero-weight record's sky/cloud preset pointer:
+        // blend boundaries (0.0 / 1.0) otherwise flash clouds for a single frame.
+        const MIN_BLEND_WEIGHT: f32 = 0.02;
+        let use_prev = blend.next < 0 || blend.next == blend.prev || interp <= 1.0 - MIN_BLEND_WEIGHT;
+        let use_next = blend.next >= 0 && blend.next != blend.prev && interp >= MIN_BLEND_WEIGHT;
+        let (prev, a) = if use_prev {
+            self.sample(usize::try_from(blend.prev).ok()?, old, cache)?
         } else {
-            self.sample(usize::try_from(blend.next).ok()?, old, cache)?
+            (0.0, None)
         };
-        let amount = blend_rain(prev, blend.next, next, sanitize_interp(blend.interp));
+        let (next, b) = if use_next {
+            self.sample(usize::try_from(blend.next).ok()?, old, cache)?
+        } else {
+            (prev, None)
+        };
+        let amount = if use_prev && use_next {
+            blend_rain(prev, blend.next, next, interp)
+        } else if use_next {
+            next * interp
+        } else {
+            prev * if blend.next < 0 || blend.next == blend.prev { 1.0 } else { 1.0 - interp }
+        };
         if amount <= 0.0 {
             return None;
         }
@@ -1115,6 +1131,16 @@ mod tests {
         let orig_18 = types.preset(18);
         assert_ne!(orig_17, types.preset(8));
         assert_ne!(orig_18, types.preset(8));
+
+        // Acquire both slots when blend weight is meaningful, and drop a 0%-weight
+        // boundary slot so clouds do not flash at interp 0.0 / 1.0.
+        state.update(
+            Some(types),
+            Some(Blend { prev: 17, next: 18, interp: 0.999 }),
+            &world.fx,
+        );
+        assert_eq!(types.preset(17), orig_17);
+        assert_eq!(types.preset(18), types.preset(8));
 
         // Acquire two owned patches simultaneously: index 17 and index 18.
         state.update(

@@ -94,5 +94,11 @@ pub struct Pool {
 /// when the overlay language is Chinese. Handles both the fixed phrases and
 /// `prefix + figure` templates; unmatched English stays as is.
 pub fn zh_phrase(text: &str) -> String {
-    crate::text::localize_advisor(text)
+    crate::text::localize_ui(text)
+}
+
+/// Theseus 2.2: translate one F9/F10 string if a Chinese rendering is known.
+/// `None` when the text is not covered (so callers may fall back to their own table).
+pub fn zh_ui(text: &str) -> Option<String> {
+    crate::text::zh_ui(text)
 }

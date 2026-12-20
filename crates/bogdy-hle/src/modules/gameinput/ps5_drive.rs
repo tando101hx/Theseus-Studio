@@ -494,9 +494,17 @@ mod rumble {
         submit(duration, levels, delay)
     }
 
+    /// Whether rumble tracks should be dropped right now: only when PS5 drive
+    /// hooks are active AND PS5 haptics layers (`0x78271aca = 1.0`) are live.
+    /// Otherwise keep Xbox rumble tracks running so crashes/driving don't lose
+    /// rumble while `0x78271aca` is still 0.
+    fn drop_tracks(ps5_active: bool, layers_active: bool) -> bool {
+        ps5_active && layers_active
+    }
+
     /// In place of its copy, the rumble tracks' way to the motors.
     extern "system" fn tracks(duration: i32, intensity: f32) -> usize {
-        if super::active() {
+        if drop_tracks(super::active(), super::super::haptics::ps5_layers_active()) {
             DROPPED.fetch_add(1, Ordering::Relaxed);
             if intensity > 0.0 {
                 DROPPED_MAX.fetch_max(intensity.to_bits(), Ordering::Relaxed);
@@ -551,6 +559,14 @@ mod rumble {
             let (h, l) = ps5_split(2.0);
             assert!((h - 1.0).abs() < 1e-6);
             assert_eq!(l, 1.0);
+        }
+
+        #[test]
+        fn rumble_tracks_only_drop_when_ps5_layers_are_live() {
+            assert!(!drop_tracks(false, false));
+            assert!(!drop_tracks(false, true));
+            assert!(!drop_tracks(true, false));
+            assert!(drop_tracks(true, true));
         }
     }
 }

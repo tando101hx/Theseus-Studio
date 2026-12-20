@@ -67,11 +67,23 @@ export interface LaunchOptions {
   dsInput: 'auto' | 'native' | 'sdl'
   dsTriggers: boolean
   dsTriggerStrength: string
+  dsTriggerRumble: 'vibration' | 'wall'
   dsLightbar: string
+  dsLightbarIdle: 'off' | 'blue'
   dsHaptics: boolean
   dsHapticsGainDb: number
   dsTriggerStrengthLeft: string
   dsTriggerStrengthRight: string
+  dsSpeaker: boolean
+  dsSpeakerGainDb: number
+  dsPoliceRadio: boolean
+  dsHapticsPs5Layers: boolean
+  dsHapticsBand: boolean
+  dsFullPower: boolean
+  dsCreate: 'console' | 'view'
+  dsPs5Drive: boolean
+  dsSpeedLimiter: boolean
+  dsTouchpad: 'auto' | 'map' | 'split' | 'off'
   dstorageCacheGb: number | null
   useMfgUnlocker: boolean
   mfgUnlocker: string

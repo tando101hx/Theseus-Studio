@@ -239,85 +239,12 @@ export function finishRuntimeInstall(): void {
   state.runtimeAuto?.settled()
 }
 
-async function installRuntimeIds(ids: string[], trigger?: import('../runtime-auto').RuntimeTrigger, batch?: number): Promise<void> {
-  const engineExe = state.config.paths.engineExe
-  if (state.runtimeBusy || state.setupBusy || state.updateInstalling || state.process?.active ||
-      (state.starting && !trigger) || !engineExe || !ids.length) return
-  if (!trigger) {
-    if (state.runtimeAuto?.active) return
-    state.runtimeAuto?.retry(ids)
-    state.runtimeBusy = true
-    setNotice()
-  }
-  const request = ++state.runtimeRequest
-  state.runtimeLoading = false
-  try {
-    if (!trigger && ids.length > 1) batch = await invoke<number>('begin_runtime_batch', { automatic: false })
-    for (const id of ids) {
-      // An edit can switch providers or disable an opt-in while the previous DLL downloads.
-      if (request !== state.runtimeRequest || engineExe !== state.config.paths.engineExe ||
-          state.process?.active || state.setupBusy || state.updateInstalling) return
-      if (trigger && state.runtimeAuto?.canceling) return
-      if (trigger && (!state.config.launch.autoRuntimes || !selectedRuntimes().pending.some(pkg => pkg.id === id && pkg.status === 'Missing')
-          || (id === 'fsr' && state.config.linux?.fsr))) continue
-      const title = state.packages.find(pkg => pkg.id === id)?.title ?? id
-      state.runtimeProgress = { id, message: t('Installing {0}…', t(title)), bytes: 0, total: null }
-      if (state.tab === 'Settings' && (state.settingsTab === 'graphics' || state.search || state.changedOnly)) {
-        views.refreshSettingsViewPreservingFocus()
-      } else views.updateChrome()
-      drawRuntimeProgress()
-      const packages = await invoke<Package[]>('install_runtimes', { engineExe, id, automatic: !!trigger, batch })
-      if (request !== state.runtimeRequest || engineExe !== state.config.paths.engineExe) return
-      state.packages = packages
-      state.runtimesChecked = true
-      state.runtimeAuto?.settled()
-    }
-    if (!trigger) setNotice(t('Runtime installation complete.'))
-  } catch (error) {
-    if (trigger) throw error
-    if (request === state.runtimeRequest) await refreshRuntimes(false)
-    setNotice(error, true)
-  } finally {
-    if (!trigger) finishRuntimeInstall()
-  }
+async function installRuntimeIds(_ids: string[], _trigger?: import('../runtime-auto').RuntimeTrigger, _batch?: number): Promise<void> {
+  // Runtimes downloads are permanently disabled in this build.
 }
 
-async function runRuntimeAction(act: string, id?: string): Promise<void> {
-  if (state.runtimeBusy || state.runtimeAuto?.active || state.setupBusy || state.updateInstalling || isBusyProcess() || !state.config.paths.engineExe) return
-  if (act !== 'import') {
-    await installRuntimeIds(act === 'all' ? selectedRuntimes().pending.map(pkg => pkg.id) : [act])
-    return
-  }
-  const engineExe = state.config.paths.engineExe
-  const selection = await open({
-    title: t('Import runtime files'),
-    multiple: true,
-    filters: [{ name: t('Runtime files'), extensions: ['dll', 'zip', 'nupkg', 'txt'] }],
-  })
-  const files = Array.isArray(selection) ? selection : selection ? [selection] : []
-  if (!id || !files.length || state.runtimeBusy || state.runtimeAuto?.active || state.setupBusy || state.updateInstalling || isBusyProcess() ||
-      engineExe !== state.config.paths.engineExe) return
-
-  state.runtimeAuto?.retry([id])
-  state.runtimeBusy = true
-  const request = ++state.runtimeRequest
-  state.runtimeLoading = false
-  state.runtimeProgress = { id, message: 'Preparing…', bytes: 0, total: null }
-  views.updateChrome()
-  drawRuntimeProgress()
-  setNotice()
-  try {
-    const packages = await invoke<Package[]>('import_runtime', { engineExe, id, files })
-    if (request !== state.runtimeRequest || engineExe !== state.config.paths.engineExe) return
-    state.packages = packages
-    state.runtimesChecked = true
-    setNotice(t('Verified and imported runtime files.'))
-  } catch (error) {
-    setNotice(error, true)
-    if (request === state.runtimeRequest) await refreshRuntimes(false)
-  } finally {
-    finishRuntimeInstall()
-  }
+async function runRuntimeAction(_act: string, _id?: string): Promise<void> {
+  // Runtimes downloads and manual imports are permanently disabled in this build.
 }
 
 async function openRuntimeFolder(pkgId: string): Promise<void> {
@@ -605,7 +532,6 @@ function renderSetup(): string {
         <button type="button" class="btn" data-action="copy-diagnostics">${icons.copy}<span>${tx('Copy diagnostics')}</span></button>
         <button type="button" class="btn ghost" data-action="open-logs">${icons.folder}<span>${tx('Open Logs Folder')}</span></button>
       </aside></div>
-      ${renderRuntimes()}
     </div>`
 }
 
@@ -618,7 +544,6 @@ const systemPage: Page = {
       if (checks.isConnected) state.passedChecksOpen = checks.open
     }
     wireComponentMenus()
-    drawRuntimeProgress()
   },
 }
 

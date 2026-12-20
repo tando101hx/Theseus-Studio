@@ -520,7 +520,7 @@ mod tests {
     }
 
     // These tests exercise the shared window and poll state.
-    static CURSOR_TEST: Mutex<()> = Mutex::new(());
+    pub(super) static CURSOR_TEST: Mutex<()> = Mutex::new(());
 
     #[test]
     fn keyboard_recovers_map_cursor_only_on_a_new_press() {
@@ -604,6 +604,24 @@ pub(crate) fn take_pad_move() -> (Option<DragStep>, i32) {
     (drag, zoom)
 }
 
+/// Applies a 1-finger touchpad pan delta while the world map is open.
+pub(super) fn on_touchpad_drag(dx: f32, dy: f32) {
+    if !dx.is_finite() || !dy.is_finite() || (dx == 0.0 && dy == 0.0) {
+        return;
+    }
+    MAP_CURSOR_ACTIVE.store(false, Ordering::Relaxed);
+    pad_map_move([dx, dy], 0);
+}
+
+/// Applies a 2-finger touchpad pinch-zoom delta while the world map is open.
+pub(super) fn on_touchpad_zoom(delta: i32) {
+    if delta == 0 {
+        return;
+    }
+    MAP_CURSOR_ACTIVE.store(false, Ordering::Relaxed);
+    pad_map_move([0.0, 0.0], delta);
+}
+
 #[test]
 fn gestures_accumulate_and_are_consumed_once() {
     pad_map_move([0.125, -0.125], 60);
@@ -612,4 +630,20 @@ fn gestures_accumulate_and_are_consumed_once() {
     let d = drag.unwrap();
     assert_eq!((d.cur_norm[0]-d.prev_norm[0],d.cur_norm[1]-d.prev_norm[1],z),(0.25,-0.125,120));
     assert_eq!(take_pad_move(),(None,0));
+}
+
+#[cfg(test)]
+#[test]
+fn touchpad_drag_and_zoom_reset_map_cursor_and_feed_pad_move() {
+    let _guard = lock(&tests::CURSOR_TEST);
+    let _ = take_pad_move();
+    set_map_cursor_active(true);
+    on_touchpad_drag(0.1, -0.05);
+    on_touchpad_zoom(120);
+    assert!(!map_cursor_active());
+    let (drag, z) = take_pad_move();
+    let d = drag.unwrap();
+    assert!((d.cur_norm[0] - d.prev_norm[0] - 0.1).abs() < 1e-5);
+    assert!((d.cur_norm[1] - d.prev_norm[1] + 0.05).abs() < 1e-5);
+    assert_eq!(z, 120);
 }

@@ -1840,7 +1840,6 @@ export default {
   "Anisotropic filtering": "Anisotropic filtering",
   "Anti-Lag 2 frame limit": "Anti-Lag 2 frame limit",
   "Card memory target": "Card memory target",
-  "Discord Rich Presence": "Discord Rich Presence",
   "DualSense extras": "DualSense extras",
   "DualSense haptics": "DualSense haptics",
   "DualSense lightbar": "DualSense lightbar",

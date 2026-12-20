@@ -299,8 +299,7 @@ export function showRow(row?: HTMLElement): void {
   const copy = settingCopy[key]
   const hint = getFieldDimState(key).offHint
   const original = row.querySelector<HTMLElement>('.setting-desc')?.textContent?.trim()
-  const platformHint =
-    (key === 'gameDir' && state.config.linux) || (key === 'dsInput' && state.config.launch.dsInput === 'sdl')
+  const platformHint = key === 'gameDir' && state.config.linux
   const description =
     !platformHint && copy?.description
       ? t(copy.description)

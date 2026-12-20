@@ -139,8 +139,6 @@ function playHeading(): [string, string] {
 }
 
 function renderFactsBarInner(): string {
-  const { recommended, pending, verified } = selectedRuntimes()
-  const checked = state.runtimesChecked && !!recommended.length
   const gameProblem = state.setupChecks.some(check => check.id === 'gamefiles' && check.status === 'bad')
   const preparing = state.process?.active && state.process.kind === 'shaders'
   const ready = shadersReady()
@@ -157,8 +155,6 @@ function renderFactsBarInner(): string {
       preparing || ready ? 'data-tab="Logs"' : 'data-process="shaders"', preparing || ready ? t('Logs') : t('Prepare shaders')),
     fact('game', gameProblem ? 'warn' : 'ok', t('Game folder'), state.config.paths.gameDir,
       'data-jump-settings="launcher" data-focus-path="gameDir"', t('Change')),
-    fact('runtimes', !checked ? 'idle' : pending.length ? 'warn' : 'ok', t('Runtimes'),
-      checked ? t('{0}/{1} Verified', verified, recommended.length) : t('Not checked'), 'data-tab="Runtimes"', t('Show')),
   ].join('')
 }
 

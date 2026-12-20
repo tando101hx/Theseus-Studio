@@ -11,8 +11,7 @@
 //! Resolution order for every import: an implementation in [`modules`],
 //! then the host if [`HostPolicy`] allows that DLL, then `Missing`.
 
-// Theseus 2.0: Discord Rich Presence, Bogdy Menu input hold, speed-drop / join-wake fixes.
-pub mod discord;
+// Theseus 2.0: Bogdy Menu input hold, speed-drop / join-wake fixes.
 pub mod firstperson;
 mod host;
 pub mod joinwake;

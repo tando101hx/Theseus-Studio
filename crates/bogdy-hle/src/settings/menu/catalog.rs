@@ -78,13 +78,13 @@ const RT_LOOK: Group = Group {
 /// Restored 1.x performance switches.
 const EXTRAS: Group = Group {
     title: "Performance and system",
-    note: Some("Restored Theseus options: Anti-Lag 2, FPS mode, dynamic weather fix, Discord and NVIDIA switches."),
+    note: Some("Restored Theseus options: Anti-Lag 2, FPS mode, dynamic weather fix and NVIDIA switches."),
     major: false,
     items: &[
         Item::Option("antilag2"),
         Item::Option("antilag2_max_fps"),
         Item::Option("fps_mode"),
-        Item::Option("discord_presence"),
+        Item::Option("weather_fix"),
         Item::Option("dlss_preset"),
         Item::Option("nvapi_cvv"),
     ],
@@ -292,7 +292,7 @@ options! {
     EXPERIMENTAL("Experimental") {
         "neural_rendering" => row("Neural Rendering",
             "DLSS 5 lighting for RTX GPUs. Needs Windows and an upscaler. Uses a lot of GPU power and VRAM. \
-             Download the runtimes on the launcher's System page first."),
+             Requires the matching runtime files beside the executable."),
         "neural_rendering_scale" => row("Neural Rendering resolution",
             "Lower values reduce GPU work and soften fine detail. Your display resolution stays the same.")
             .slider().when(|v| v("neural_rendering") > 0.0),
@@ -620,9 +620,7 @@ mod tests {
 
     #[test]
     fn every_setting_and_control_appears_once_with_short_distinct_copy() {
-        // Theseus 2.1: the experimental dynamic-weather fix flashes the sky and
-        // hides the clouds, so it is hidden from F10 until fixed.
-        const HIDDEN: &[&str] = &["weather_fix"];
+        const HIDDEN: &[&str] = &[];
         let mut expected: Vec<_> = definitions()
             .filter(|s| ((!s.at_launch() && !s.ini_only()) || s.key == "resolution") && !HIDDEN.contains(&s.key))
             .map(|s| Item::Option(s.key))

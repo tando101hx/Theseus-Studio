@@ -42,10 +42,12 @@ impl Notice {
                 Tone::Muted => theme.muted,
                 Tone::Warning => theme.warn,
             };
-            canvas.text(line.at, &line.text, line.style, colour);
+            let text = text::localize_ui(&line.text);
+            canvas.text(line.at, &text, line.style, colour);
         }
         for (at, hint) in layout.hints {
-            widgets::key_hint(&mut canvas, theme, at, hint);
+            let hint = KeyHint { keys: hint.keys.clone(), action: text::localize_ui(&hint.action) };
+            widgets::key_hint(&mut canvas, theme, at, &hint);
         }
         if let Some((rect, fraction)) = layout.meter {
             widgets::meter(&mut canvas, theme, rect, fraction, true);

@@ -9,7 +9,7 @@ const copyFeedback = new WeakMap<HTMLButtonElement, { html: string; timer: numbe
 
 function setNotice(text?: unknown, error = false, actions?: NoticeAction[]): void {
   const primary = actions?.[0]?.action
-  const recovery = primary === 'notice-open-runtimes' || primary === 'notice-pick-game' ||
+  const recovery = primary === 'notice-pick-game' ||
     (primary === 'open-logs' && actions?.[0]?.primary)
   // Keep a repeated status from replacing a focused button or scrolling again.
   if (recovery && state.notice?.actions?.[0]?.action === primary && state.notice.text === text) return

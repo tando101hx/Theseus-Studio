@@ -103,7 +103,22 @@ pub(super) const MANAGED_BOGDY_ENV_KEYS: &[&str] = &[
     "BOGDY_DS_TRIGGERS",
     "BOGDY_DS_HAPTICS",
     "BOGDY_DS_TRIGGER_STRENGTH",
+    "BOGDY_DS_TRIGGER_STRENGTH_L",
+    "BOGDY_DS_TRIGGER_STRENGTH_R",
+    "BOGDY_DS_TRIGGER_RUMBLE",
+    "BOGDY_HAPTICS_GAIN_DB",
+    "BOGDY_DS_SPEAKER",
+    "BOGDY_DS_SPEAKER_GAIN_DB",
+    "BOGDY_DS_POLICE_RADIO",
+    "BOGDY_HAPTICS_PS5_LAYERS",
+    "BOGDY_HAPTICS_BAND",
+    "BOGDY_DS_FULL_POWER",
     "BOGDY_DS_LIGHTBAR",
+    "BOGDY_DS_LIGHTBAR_IDLE",
+    "BOGDY_DS_CREATE",
+    "BOGDY_DS_PS5_DRIVE",
+    "BOGDY_DS_SPEED_LIMITER",
+    "BOGDY_DS_TOUCHPAD",
     "BOGDY_MIP_BIAS",
     "BOGDY_KEPT_MIPS_MB",
     "BOGDY_DSTORAGE_CACHE_GB",
@@ -559,10 +574,16 @@ fn build_for_adapter(
     if !launch.async_compute {
         child.env("BOGDY_ASYNC_COMPUTE", "0");
     }
-    // Theseus 2.1: the experimental dynamic-weather and rain fixes flash the
-    // sky and hide the clouds; never pass them to the engine.
-    child.env_remove("BOGDY_WEATHER_FIX");
-    child.env_remove("BOGDY_RAIN_FIX");
+    if launch.weather_fix {
+        child.env("BOGDY_WEATHER_FIX", "1");
+    } else {
+        child.env_remove("BOGDY_WEATHER_FIX");
+    }
+    if launch.rain_fix {
+        child.env("BOGDY_RAIN_FIX", "1");
+    } else {
+        child.env_remove("BOGDY_RAIN_FIX");
+    }
     // DualSense: left unset when on, so they turn on only while a PlayStation
     // pad is connected (`1` would force the PS5 rumble curve on Xbox pads too).
     if !launch.ds_triggers {
@@ -577,10 +598,45 @@ fn build_for_adapter(
     ) {
         child.env("BOGDY_DS_TRIGGER_STRENGTH", &launch.ds_trigger_strength);
     }
+    if launch.ds_trigger_rumble == "wall" {
+        child.env("BOGDY_DS_TRIGGER_RUMBLE", "wall");
+    }
     if launch.ds_lightbar != "dynamic" && !launch.ds_lightbar.is_empty() {
         child.env("BOGDY_DS_LIGHTBAR", &launch.ds_lightbar);
     }
-    // Theseus 2.0: haptics actuator gain (dB) and each trigger's own strength.
+    if launch.ds_lightbar_idle == "blue" {
+        child.env("BOGDY_DS_LIGHTBAR_IDLE", "blue");
+    }
+    if !launch.ds_speaker {
+        child.env("BOGDY_DS_SPEAKER", "0");
+    }
+    if launch.ds_speaker_gain_db != 0 {
+        child.env("BOGDY_DS_SPEAKER_GAIN_DB", launch.ds_speaker_gain_db.to_string());
+    }
+    if !launch.ds_police_radio {
+        child.env("BOGDY_DS_POLICE_RADIO", "0");
+    }
+    if !launch.ds_haptics_ps5_layers {
+        child.env("BOGDY_HAPTICS_PS5_LAYERS", "0");
+    }
+    if !launch.ds_haptics_band {
+        child.env("BOGDY_HAPTICS_BAND", "0");
+    }
+    if !launch.ds_full_power {
+        child.env("BOGDY_DS_FULL_POWER", "0");
+    }
+    if launch.ds_create == "view" {
+        child.env("BOGDY_DS_CREATE", "view");
+    }
+    if !launch.ds_ps5_drive {
+        child.env("BOGDY_DS_PS5_DRIVE", "0");
+    }
+    if !launch.ds_speed_limiter {
+        child.env("BOGDY_DS_SPEED_LIMITER", "0");
+    }
+    if matches!(launch.ds_touchpad.as_str(), "map" | "split" | "off") {
+        child.env("BOGDY_DS_TOUCHPAD", &launch.ds_touchpad);
+    }
     // Theseus 2.0: "XeSS 增强" — when XeSS frame generation is chosen, use measured frame-time pacing.
     {
         let values = settings::load(&paths.data_dir).unwrap_or_default();
@@ -590,13 +646,13 @@ fn build_for_adapter(
             child.env("BOGDY_XEFG_ENHANCED", "1");
         }
     }
-    if launch.ds_haptics_gain_db != 8 {
+    if launch.ds_haptics_gain_db != 20 {
         child.env("BOGDY_HAPTICS_GAIN_DB", launch.ds_haptics_gain_db.to_string());
     }
     if launch.ds_triggers {
         for (var, value, default) in [
             ("BOGDY_DS_TRIGGER_STRENGTH_L", launch.ds_trigger_strength_left.as_str(), "strong"),
-            ("BOGDY_DS_TRIGGER_STRENGTH_R", launch.ds_trigger_strength_right.as_str(), "medium"),
+            ("BOGDY_DS_TRIGGER_STRENGTH_R", launch.ds_trigger_strength_right.as_str(), "strong"),
         ] {
             if matches!(value, "strong" | "medium" | "weak" | "off") && value != default {
                 child.env(var, value);

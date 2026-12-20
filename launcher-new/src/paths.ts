@@ -183,6 +183,12 @@ async function savePath(key: keyof Paths | 'mfgUnlocker', value: string, edit?: 
     saved = true
     if (edit && (edit !== state.cacheEdit || revision !== state.updateRevision)) return false
 
+    if (key === 'cacheDir' && previous && previous !== value) {
+      setNotice(t('Cache folder changed. Existing shaders and pipelines stay in "{0}" until moved.', previous))
+    }
+    if (key === 'shaderReplace' && previous && previous !== value) {
+      setNotice(t('Shader replacements folder changed. Existing files stay in "{0}" until moved.', previous))
+    }
     if (key === 'dataDir') {
       state.settingsRequest++
       state.settingsLoaded = false

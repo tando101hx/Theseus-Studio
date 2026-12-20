@@ -256,6 +256,11 @@ pub fn install_dualsense_triggers() {
     {
         playstation::install_hook();
         haptics::install();
+        // Open PlayStation pads over HID even while SDL reads their input:
+        // they carry the speaker audio path, haptics and rumble ownership.
+        if playstation::mode() != playstation::Mode::Off {
+            playstation::watch();
+        }
     }
 }
 
@@ -279,6 +284,9 @@ pub fn shutdown() {
     {
         haptics::stop();
         playstation::stop_rumble();
+        // SDL's thread owns the effect reports of the DualSenses it opened;
+        // after `stop_rumble` marks the exit, let it send their releases.
+        sdl::release();
     }
 }
 

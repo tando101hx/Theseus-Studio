@@ -952,10 +952,8 @@ pub(super) fn touch_apply(
     }
     let out = touch.tracker.update(mode, packets, click_held, crate::mouselook::map_active(), false, now);
     let mut buttons = buttons;
-    if out.click_as_menu && !create_held {
-        buttons = (buttons & !VIEW) | MENU;
-    } else if out.click_as_menu && create_held {
-        buttons |= MENU;
+    if out.click_as_menu {
+        buttons = split_click(buttons, create_held);
     }
     if out.clear_pulse {
         touch.pulse = None;
@@ -966,4 +964,111 @@ pub(super) fn touch_apply(
     let pulse = touch.pulse.and_then(|(bits, until)| (now < until).then_some(bits));
     let map = (out.map_pan != [0.0, 0.0] || out.map_zoom != 0).then_some((out.map_pan[0], out.map_pan[1], out.map_zoom));
     (buttons, pulse, map)
+}
+
+/// Applies the right-half touchpad split click: turns the touchpad click's
+/// `VIEW` bit into `MENU`, keeping `VIEW` if Create/Share is held as well.
+pub(super) fn split_click(buttons: u32, create_held: bool) -> u32 {
+    if create_held {
+        buttons | MENU
+    } else {
+        (buttons & !VIEW) | MENU
+    }
+}
+
+/// DualSense Create as on the PS5 (it does nothing in the game): both it and
+/// the touchpad click arrive as `VIEW`, so `VIEW` is taken back while only
+/// Create is held. `BOGDY_DS_CREATE=view` keeps Create mapped to `VIEW`.
+pub(super) fn create_as_on_ps5(buttons: u32, create_held: bool, click_held: bool) -> u32 {
+    static CREATE_AS_VIEW: LazyLock<bool> = LazyLock::new(|| {
+        std::env::var("BOGDY_DS_CREATE")
+            .ok()
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("view"))
+    });
+    if !*CREATE_AS_VIEW && create_held && !click_held {
+        buttons & !VIEW
+    } else {
+        buttons
+    }
+}
+
+/// Scales SDL's normalized touchpad fingers `(id, x, y)` onto the HID surface
+/// dimensions so `TouchpadTracker` handles SDL and HID reports identically.
+pub(super) fn sdl_packets(
+    dualshock4: bool,
+    fingers: [Option<(u8, f32, f32)>; 2],
+) -> TouchPackets {
+    let (width, height) = if dualshock4 {
+        (DS4_WIDTH, DS4_HEIGHT)
+    } else {
+        (DS_WIDTH, DS_HEIGHT)
+    };
+    let mut points = [None; 2];
+    for (slot, finger) in points.iter_mut().zip(fingers) {
+        if let Some((id, x, y)) = finger {
+            let px = (x.clamp(0.0, 1.0) * f32::from(width))
+                .round()
+                .min(f32::from(width.saturating_sub(1))) as u16;
+            let py = (y.clamp(0.0, 1.0) * f32::from(height))
+                .round()
+                .min(f32::from(height.saturating_sub(1))) as u16;
+            *slot = Some(TouchPoint { id, x: px, y: py });
+        }
+    }
+    let mut packets = TouchPackets::default();
+    packets.push(TouchFrame {
+        width,
+        height,
+        points,
+    });
+    packets
+}
+
+#[cfg(test)]
+mod patch_tests {
+    use super::*;
+
+    #[test]
+    fn create_alone_does_nothing_and_the_click_stays_view() {
+        assert_eq!(create_as_on_ps5(VIEW, true, false), 0);
+        assert_eq!(create_as_on_ps5(VIEW, false, true), VIEW);
+        assert_eq!(create_as_on_ps5(VIEW, true, true), VIEW);
+    }
+
+    #[test]
+    fn split_click_keeps_create_view_bit_when_both_held() {
+        assert_eq!(split_click(VIEW, false), MENU);
+        assert_eq!(split_click(VIEW, true), VIEW | MENU);
+    }
+
+    #[test]
+    fn sdl_fingers_scale_onto_the_hid_surface_and_swipe_like_hid_reports() {
+        let t0 = Instant::now();
+        let mut tracker = TouchpadTracker::default();
+        let start = sdl_packets(false, [Some((1, 0.2, 0.5)), None]);
+        let end = sdl_packets(false, [Some((1, 0.7, 0.5)), None]);
+        assert_eq!(start.as_slice()[0].points[0].unwrap().x, 384);
+        assert_eq!(start.as_slice()[0].points[0].unwrap().y, 540);
+        assert_eq!(end.as_slice()[0].points[0].unwrap().x, 1344);
+        let _ = tracker.update(TouchpadMode::Full, &start, false, false, false, t0);
+        let out = tracker.update(
+            TouchpadMode::Full,
+            &end,
+            false,
+            false,
+            false,
+            t0 + Duration::from_millis(40),
+        );
+        assert_eq!(out.pulse_buttons, RIGHT);
+        let release = sdl_packets(false, [None, None]);
+        let after = tracker.update(
+            TouchpadMode::Full,
+            &release,
+            false,
+            false,
+            false,
+            t0 + Duration::from_millis(60),
+        );
+        assert_eq!(after.pulse_buttons, 0);
+    }
 }

@@ -140,19 +140,23 @@ const NOP6: [u8; 6] = [0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00];
 /// manager. 22 "if" sounds (type 28: `var >= 1.0 ? a : b`) and 17 variable
 /// curves read it, under COLLISIONS (the crash thump), the vehicles' wheel
 /// and surface sounds and VEHICLES_BOATS_WATER; with 0 the Xbox plays their
-/// `b`, the same layer at -100 dB. While the DualSense's haptics play (the
-/// player runs and the haptics setting is on), we make the `jne` after the
-/// check a `jmp` to the 1.0 load, so the Xbox build plays the PS5's layers;
-/// otherwise the site is the title's own (0, the Xbox's layers), as the PS5
-/// sets it only with pad haptics on.
+/// `b`, the same layer at -100 dB.
+///
+/// Installed at startup (before the title runs) as a tiny near-page stub
+/// reading an atomic `u32` slot (`PS5_LAYERS_SLOT`), so switching it on or
+/// off at runtime needs zero `VirtualProtect` calls on `.text` (previously
+/// runtime `VirtualProtect` could fail silently with no log, leaving
+/// `0x78271aca = 0` permanently).
 const PS5_LAYERS_GATE: usize = 0x43_b9e0;
-const PS5_LAYERS_GATE_BYTES: [u8; 2] = [0x75, 0x06];
-const PS5_LAYERS_GATE_PATCH: [u8; 2] = [0xeb, 0x06];
-/// The checked gate's address (0: not available or turned off).
-static PS5_LAYERS_AT: AtomicUsize = AtomicUsize::new(0);
-/// Whether the gate is patched now; the lock orders the writes, the flag
-/// lets the player's loop skip the lock when nothing changed.
-static PS5_LAYERS_ON: Mutex<bool> = Mutex::new(false);
+/// `jne +6; vxorps xmm0, xmm0, xmm0` (followed by `eb 08` -> `0x43b9f0`, and
+/// `0x43b9e8` loads `1.0f` then falls into `0x43b9f0`).
+const PS5_LAYERS_GATE_BYTES: [u8; 6] = [0x75, 0x06, 0xc5, 0xf8, 0x57, 0xc0];
+const PS5_LAYERS_ONE: usize = 0x43_b9e8;
+const PS5_LAYERS_ZERO_NEXT: usize = 0x43_b9f0;
+/// Address of the atomic `u32` flag read by the startup stub (0: not installed or off).
+static PS5_LAYERS_SLOT: AtomicUsize = AtomicUsize::new(0);
+/// Whether the stub flag is currently set to 1; lets the player's loop skip
+/// redundant logs and atomic writes when nothing changed.
 static PS5_LAYERS_PATCHED: AtomicBool = AtomicBool::new(false);
 /// The police radio on the pad speaker (`BOGDY_DS_POLICE_RADIO`, F10). On
 /// PS5 the police radio emitter (Xbox `0xb99f80`; owned by a ped or a
@@ -375,7 +379,9 @@ fn lock_speaker() -> std::sync::MutexGuard<'static, Option<Ring>> {
 
 pub(super) fn clear_pending() {
     RUMBLE.store(0, Ordering::Release);
-    if let Some(ring) = lock().as_mut() { ring.clear(); }
+    clear_rings();
+    refresh_route_six();
+    sync_ps5_layers();
 }
 
 fn clear_rings() {
@@ -596,7 +602,7 @@ unsafe extern "system" fn output_step(group: usize) -> usize {
         let base = IMAGE.load(Ordering::Relaxed);
         // SAFETY: the title's group, on its mixer thread, after the frame's mix and effects.
         unsafe {
-            if super::Feedback::current().enabled() && pad_haptics_group(base) == Some(group) {
+            if pad_haptics_group(base) == Some(group) {
                 take(
                     group,
                     &RING_STATE,
@@ -625,11 +631,15 @@ unsafe extern "system" fn output_step(group: usize) -> usize {
 /// # Safety
 /// `group` is one of the title's groups, during its output step.
 unsafe fn take(group: usize, ring: &Mutex<Option<Ring>>, described: &AtomicBool, what: &str) {
+    let feedback = super::Feedback::current();
+    if !feedback.enabled() {
+        return;
+    }
     // SAFETY: fields of the title's group; its buffers hold FRAME floats each.
     unsafe {
         let channels = std::ptr::read_volatile((group + GROUP_CHANNELS) as *const u32) as usize;
         let buffers = (group + GROUP_BUFFERS) as *const *const f32;
-        if LOG.load(Ordering::Relaxed) && !described.swap(true, Ordering::Relaxed) {
+        if !described.swap(true, Ordering::Relaxed) {
             tracing::info!(
                 group = format_args!("{group:#x}"),
                 channels,
@@ -672,7 +682,10 @@ unsafe fn take(group: usize, ring: &Mutex<Option<Ring>>, described: &AtomicBool,
                     right[i] += samples[i] * r;
                 }
             }
-            if let Some(ring) = ring.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            let mut guard = ring.lock().unwrap_or_else(|e| e.into_inner());
+            if feedback.allows()
+                && let Some(ring) = guard.as_mut()
+            {
                 ring.push(&left, &right);
             }
             return;
@@ -684,7 +697,10 @@ unsafe fn take(group: usize, ring: &Mutex<Option<Ring>>, described: &AtomicBool,
         }
         let left = std::slice::from_raw_parts(left, FRAME);
         let right = std::slice::from_raw_parts(right, FRAME);
-        if let Some(ring) = ring.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        let mut guard = ring.lock().unwrap_or_else(|e| e.into_inner());
+        if feedback.allows()
+            && let Some(ring) = guard.as_mut()
+        {
             ring.push(left, right);
         }
     }
@@ -818,6 +834,11 @@ pub(super) struct ReaderRumble {
 impl ReaderRumble {
     /// The motor speeds for the pad's next report.
     pub(super) fn motors(&mut self, usb_dualsense: bool, asked: (u16, u16)) -> (u16, u16) {
+        let asked = if super::Feedback::current().allows() {
+            asked
+        } else {
+            (0, 0)
+        };
         // A held nonzero request may have started on HID while the USB endpoint
         // was unavailable. Hand it over even if its amplitude never changed.
         let routed = usb_dualsense && plays_rumble();
@@ -826,6 +847,9 @@ impl ReaderRumble {
         if asked != self.asked || resume {
             self.asked = asked;
             return take_rumble(usb_dualsense, asked);
+        }
+        if usb_dualsense && !plays_rumble() {
+            RUMBLE.store(0, Ordering::Relaxed);
         }
         if routed { (0, 0) } else { asked }
     }
@@ -882,7 +906,8 @@ impl RumbleSynth {
 
 /// Whether the pad speaker plays the `Pad` group now.
 pub(super) fn speaker_live() -> bool {
-    ACTIVE.load(Ordering::Relaxed)
+    super::Feedback::current().allows()
+        && ACTIVE.load(Ordering::Relaxed)
         && PLAYING.load(Ordering::Relaxed)
         && SPEAKER.load(Ordering::Relaxed)
         && PAD_GROUP.load(Ordering::Acquire) != 0
@@ -1131,7 +1156,10 @@ pub(super) fn bt_id() -> u64 {
 /// USB pad is playing it, and no other Bluetooth pad has the stream (the
 /// first to ask takes it). A pad that does not stream keeps its own rumble.
 pub(super) fn bt_plays(id: u64) -> bool {
-    bt_enabled() && !USB_PLAYING.load(Ordering::Acquire) && take_turn(&BT_OWNER, id)
+    super::Feedback::current().allows()
+        && bt_enabled()
+        && !USB_PLAYING.load(Ordering::Acquire)
+        && take_turn(&BT_OWNER, id)
 }
 
 /// Whether `id` holds `owner`, taking it when no one does.
@@ -1146,7 +1174,7 @@ fn take_turn(owner: &AtomicU64, id: u64) -> bool {
 /// dropping all but the newest [`BACKLOG`]); none while the USB player
 /// plays them.
 pub(super) fn bt_take(out: &mut [[f32; 2]]) -> usize {
-    if USB_PLAYING.load(Ordering::Acquire) {
+    if USB_PLAYING.load(Ordering::Acquire) || !super::Feedback::current().allows() {
         return 0;
     }
     let mut guard = lock();
@@ -1373,10 +1401,16 @@ pub(super) unsafe fn apply_asked(base: usize, size: usize) {
             )
         } == PS5_LAYERS_GATE_BYTES
     {
-        PS5_LAYERS_AT.store(base + PS5_LAYERS_GATE, Ordering::Release);
-        tracing::info!(
-            "haptics: PS5 haptics layers follow the DualSense haptics (global audio variable 0x78271aca = 1 while they play, as on PS5)"
-        );
+        // SAFETY: inside the mapped image, before the title runs.
+        if unsafe { hook_ps5_layers(base) } {
+            tracing::info!(
+                "haptics: PS5 haptics layers follow the DualSense haptics (global audio variable 0x78271aca = 1 while they play, as on PS5; lock-free stub)"
+            );
+        } else {
+            tracing::warn!(
+                "haptics: could not install PS5 haptics layers stub; 0x78271aca stays at the title's default"
+            );
+        }
     } else {
         tracing::warn!("haptics: the PS5 haptics layers are not enabled (another build?)");
     }
@@ -1422,13 +1456,16 @@ unsafe fn alloc_near(base: usize) -> *mut u8 {
     std::ptr::null_mut()
 }
 
-/// Writes `bytes` over the image's (code or read-only data) at `at`.
+/// Writes `bytes` over the image's (code or read-only data) at `at`, flushing
+/// the instruction cache and logging any OS error on failure.
 ///
 /// # Safety
 /// `at..at + bytes.len()` is inside the mapped image and nothing runs it yet.
 #[cfg(windows)]
 unsafe fn write_image(at: usize, bytes: &[u8]) -> bool {
+    use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
     use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READWRITE, VirtualProtect};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
     let mut old = 0;
     // SAFETY: per the contract; protection put back after the write.
     unsafe {
@@ -1439,52 +1476,120 @@ unsafe fn write_image(at: usize, bytes: &[u8]) -> bool {
             &mut old,
         ) == 0
         {
+            tracing::warn!(
+                at = format_args!("{at:#x}"),
+                len = bytes.len(),
+                error = %std::io::Error::last_os_error(),
+                "haptics: VirtualProtect failed while patching title code"
+            );
             return false;
         }
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), at as *mut u8, bytes.len());
-        VirtualProtect(at as *const _, bytes.len(), old, &mut old);
+        let _ = FlushInstructionCache(GetCurrentProcess(), at as *const _, bytes.len());
+        let _ = VirtualProtect(at as *const _, bytes.len(), old, &mut old);
     }
     true
 }
 
-/// Patches the PS5 layers' gate while the DualSense's haptics play, and
-/// puts the title's bytes back when they stop (see [`PS5_LAYERS_GATE`]).
-/// Writes only on a change; a 2-byte write the title reads as either form.
+/// Encodes the startup stub for [`PS5_LAYERS_GATE`] placed at `at`, reading a
+/// `u32` flag at `flag`. If the original check returned non-zero (`ZF == 0`),
+/// or if `flag & 1 != 0`, it jumps to `one_target` (`base + 0x43b9e8`, loads
+/// `1.0f`). Otherwise it executes the displaced `vxorps xmm0, xmm0, xmm0` and
+/// jumps to `zero_next` (`base + 0x43b9f0`, skipping the `eb 08`).
+fn ps5_layers_stub(at: usize, flag: usize, one_target: usize, zero_next: usize) -> Option<[u8; 48]> {
+    let disp = i32::try_from(flag as i64 - (at + 12) as i64).ok()?;
+    let mut c = [0u8; 48];
+    // 0: jne +32 (offset 34 -> one_target)
+    c[0..2].copy_from_slice(&[0x75, 34 - 2]);
+    // 2: test dword ptr [rip+disp], 1 (10 bytes; next IP = at + 12)
+    c[2..4].copy_from_slice(&[0xf7, 0x05]);
+    c[4..8].copy_from_slice(&disp.to_le_bytes());
+    c[8..12].copy_from_slice(&1u32.to_le_bytes());
+    // 12: jne +20 (offset 34 -> one_target)
+    c[12..14].copy_from_slice(&[0x75, 34 - 14]);
+    // 14: vxorps xmm0, xmm0, xmm0 (4 bytes)
+    c[14..18].copy_from_slice(&[0xc5, 0xf8, 0x57, 0xc0]);
+    // 18: nop nop (align jump nicely; 2 bytes)
+    c[18..20].copy_from_slice(&[0x90, 0x90]);
+    // 20: jmp [rip+0]; dq zero_next (14 bytes)
+    c[20..22].copy_from_slice(&[0xff, 0x25]);
+    c[26..34].copy_from_slice(&(zero_next as u64).to_le_bytes());
+    // 34: jmp [rip+0]; dq one_target (14 bytes)
+    c[34..36].copy_from_slice(&[0xff, 0x25]);
+    c[40..48].copy_from_slice(&(one_target as u64).to_le_bytes());
+    Some(c)
+}
+
+/// Installs the lock-free startup stub for [`PS5_LAYERS_GATE`] on a near page.
+///
+/// # Safety
+/// `base` is the mapped image and `PS5_LAYERS_GATE_BYTES` matched before the title runs.
+#[cfg(windows)]
+unsafe fn hook_ps5_layers(base: usize) -> bool {
+    let page = unsafe { alloc_near(base) };
+    if page.is_null() {
+        tracing::warn!("haptics: alloc_near failed for PS5 haptics layers stub");
+        return false;
+    }
+    let page = page as usize;
+    let stub_at = page;
+    let flag_at = page + 64;
+    let Some(stub) = ps5_layers_stub(
+        stub_at,
+        flag_at,
+        base + PS5_LAYERS_ONE,
+        base + PS5_LAYERS_ZERO_NEXT,
+    ) else {
+        return false;
+    };
+    let Ok(rel) = i32::try_from(stub_at as i64 - (base + PS5_LAYERS_GATE + 5) as i64) else {
+        return false;
+    };
+    unsafe {
+        std::ptr::copy_nonoverlapping(stub.as_ptr(), stub_at as *mut u8, stub.len());
+        (*(flag_at as *const AtomicU32)).store(0, Ordering::Relaxed);
+    }
+    let mut jump = [0xe9u8, 0, 0, 0, 0, 0x90];
+    jump[1..5].copy_from_slice(&rel.to_le_bytes());
+    if !unsafe { write_image(base + PS5_LAYERS_GATE, &jump) } {
+        return false;
+    }
+    PS5_LAYERS_SLOT.store(flag_at, Ordering::Release);
+    PS5_LAYERS_PATCHED.store(false, Ordering::Release);
+    true
+}
+
+/// Whether PS5 haptics layers (`0x78271aca = 1.0`) are active right now.
+pub(super) fn ps5_layers_active() -> bool {
+    PS5_LAYERS_SLOT.load(Ordering::Acquire) != 0 && PS5_LAYERS_PATCHED.load(Ordering::Acquire)
+}
+
+/// Updates the lock-free flag read by the [`PS5_LAYERS_GATE`] stub while the
+/// DualSense's haptics play (no runtime `VirtualProtect` on `.text`).
 pub(super) fn sync_ps5_layers() {
-    let at = PS5_LAYERS_AT.load(Ordering::Acquire);
-    if at == 0 {
+    let slot = PS5_LAYERS_SLOT.load(Ordering::Acquire);
+    if slot == 0 {
         return;
     }
-    let want = ACTIVE.load(Ordering::Acquire)
+    let want = super::Feedback::current().enabled()
+        && ACTIVE.load(Ordering::Acquire)
         && PLAYING.load(Ordering::Acquire)
         && !LIVE_DISABLED.load(Ordering::Acquire)
         && !STOPPING.load(Ordering::Acquire);
-    if PS5_LAYERS_PATCHED.load(Ordering::Acquire) == want {
+    if PS5_LAYERS_PATCHED.swap(want, Ordering::AcqRel) == want {
         return;
     }
-    let mut on = super::lock(&PS5_LAYERS_ON);
-    if *on == want {
-        return;
-    }
-    let bytes = if want {
-        &PS5_LAYERS_GATE_PATCH
-    } else {
-        &PS5_LAYERS_GATE_BYTES
-    };
-    // SAFETY: the gate checked at install, in the mapped image.
-    if unsafe { write_image(at, bytes) } {
-        *on = want;
-        PS5_LAYERS_PATCHED.store(want, Ordering::Release);
-        tracing::info!(
-            on = want,
-            "haptics: PS5 haptics layers {}",
-            if want {
-                "on (DualSense haptics playing)"
-            } else {
-                "off (no DualSense haptics)"
-            }
-        );
-    }
+    // SAFETY: aligned u32 inside our allocated near page, alive for the process.
+    unsafe { (*(slot as *const AtomicU32)).store(u32::from(want), Ordering::Release) };
+    tracing::info!(
+        on = want,
+        "haptics: PS5 haptics layers {}",
+        if want {
+            "on (DualSense haptics playing)"
+        } else {
+            "off (no DualSense haptics)"
+        }
+    );
 }
 
 /// Sends route 6 to the `Pad` group (see the module header): points
@@ -1636,9 +1741,6 @@ unsafe fn hook_pad_speaker(base: usize, size: usize) -> bool {
             && write_image(base + RADIO_UPDATE, &update_jump)
     }
 }
-
-#[cfg(windows)]
-mod usb_detail;
 
 /// Plays the ring on the controller's audio endpoint.
 #[cfg(windows)]
@@ -1796,8 +1898,8 @@ mod player {
                 (ep.channels, ep.rate, ep.bits, ep.float),
                 (4, RATE, 32, true)
             );
-            for db in [8.0, 9.0] {
-                let mut effect = super::usb_detail::Detail::new(db, RATE);
+            for gain_db in [8.0f32, 9.0] {
+                let gain = 10f32.powf(gain_db / 20.0);
                 let count = RATE as usize * 36 / 100;
                 let mut out = vec![0.0f32; count * 4];
                 let mut src = Vec::with_capacity(count);
@@ -1810,11 +1912,10 @@ mod player {
                         0.002 * env * (a * 145.0).sin(),
                     ]);
                 }
-                interleave(&src, &[], 10.0, 0.0, 4, &mut out);
+                interleave(&src, &[], gain, 0.0, 4, &mut out);
                 super::Band::new().actuators(4, &mut out);
-                effect.apply(4, &mut out);
                 let peak = out.iter().fold(0.0f32, |p, v| p.max(v.abs()));
-                assert!(peak > 0.025 && peak < 0.095);
+                assert!(peak > 0.005 && peak < 0.095);
                 assert!(out.chunks_exact(4).all(|x| x[0] == 0.0 && x[1] == 0.0));
                 let start = Instant::now();
                 let mut sent = 0;
@@ -1836,7 +1937,7 @@ mod player {
                     std::thread::sleep(Duration::from_millis(3));
                 }
                 eprintln!(
-                    "USB WASAPI submitted & drained db={db} frames={sent} peak={peak:.6} ch1/ch2=silent"
+                    "USB WASAPI submitted & drained gain_db={gain_db} frames={sent} peak={peak:.6} ch1/ch2=silent"
                 );
                 std::thread::sleep(Duration::from_millis(175));
             }
@@ -1988,6 +2089,7 @@ mod player {
             PLAYING.store(true, Ordering::Release);
             USB_PLAYING.store(true, Ordering::Release);
             super::refresh_route_six();
+            super::sync_ps5_layers();
             let _playing = Playing;
             tracing::info!(
                 name,
@@ -2005,7 +2107,6 @@ mod player {
             let mut logged = Instant::now();
             let mut rumble = super::RumbleSynth::default();
             let mut band = super::band_on().then(super::Band::new);
-            let (mut live, mut detail) = super::usb_detail::Live::open(rate);
             let mut feedback = super::super::Feedback::current();
             let mut dry_since: Option<Instant> = None;
             let (mut played, mut starved) = (0u64, 0u64);
@@ -2030,15 +2131,16 @@ mod player {
                 if STOPPING.load(Ordering::Acquire) {
                     break;
                 }
-                live.tick(&mut detail);
                 let now = super::super::Feedback::current();
                 if now != feedback {
                     feedback = now;
+                    clear_rings();
+                    super::refresh_route_six();
+                    super::sync_ps5_layers();
                     rumble = super::RumbleSynth::default();
                     if let Some(b) = &mut band {
                         b.reset_usb();
                     }
-                    detail.reset();
                 }
                 let padding = client.GetCurrentPadding()?;
                 if padding >= target {
@@ -2111,7 +2213,6 @@ mod player {
                         if let Some(b) = &mut band {
                             b.reset_usb();
                         }
-                        detail.reset();
                     }
                     let data = render.GetBuffer(got as u32)?;
                     let gain = f32::from_bits(GAIN.load(Ordering::Relaxed));
@@ -2130,12 +2231,10 @@ mod player {
                         out,
                     );
                     if feedback.allows() {
-                        detail.sources(&frames[..got_haptics], motors);
                         rumble.add(motors, channels, out);
                         if let Some(band) = band.as_mut() {
                             band.actuators(channels, out);
                         }
-                        detail.apply(channels, out);
                     } else {
                         for frame in out.chunks_exact_mut(channels) {
                             frame[2..4].fill(0.0);
@@ -2826,5 +2925,33 @@ mod tests {
         for junk in [None, Some(""), Some("x"), Some("NaN"), Some("inf")] {
             assert!(close(gain_from_text(junk), db(DEFAULT_GAIN_DB)), "{junk:?}");
         }
+    }
+
+    #[test]
+    fn ps5_layers_stub_encodes_expected_branches_and_targets() {
+        let at = 0x1_0000_0000usize;
+        let flag = at + 64;
+        let one = 0x1_4043_b9e8usize;
+        let zero_next = 0x1_4043_b9f0usize;
+        let code = ps5_layers_stub(at, flag, one, zero_next).expect("in rel32 reach");
+        // 0: jne -> offset 34
+        assert_eq!(&code[0..2], &[0x75, 32]);
+        // 2: test dword ptr [rip+disp], 1 where next RIP is at+12
+        assert_eq!(&code[2..4], &[0xf7, 0x05]);
+        let disp = i32::from_le_bytes(code[4..8].try_into().unwrap());
+        assert_eq!((at + 12) as i64 + i64::from(disp), flag as i64);
+        assert_eq!(&code[8..12], &1u32.to_le_bytes());
+        // 12: jne -> offset 34
+        assert_eq!(&code[12..14], &[0x75, 20]);
+        // 14: vxorps xmm0, xmm0, xmm0
+        assert_eq!(&code[14..18], &[0xc5, 0xf8, 0x57, 0xc0]);
+        // 20: jmp [rip+0]; dq zero_next
+        assert_eq!(&code[20..26], &[0xff, 0x25, 0, 0, 0, 0]);
+        assert_eq!(u64::from_le_bytes(code[26..34].try_into().unwrap()), zero_next as u64);
+        // 34: jmp [rip+0]; dq one
+        assert_eq!(&code[34..40], &[0xff, 0x25, 0, 0, 0, 0]);
+        assert_eq!(u64::from_le_bytes(code[40..48].try_into().unwrap()), one as u64);
+        // Out of rel32 range is rejected cleanly.
+        assert!(ps5_layers_stub(at, at + 0x1_0000_0000, one, zero_next).is_none());
     }
 }

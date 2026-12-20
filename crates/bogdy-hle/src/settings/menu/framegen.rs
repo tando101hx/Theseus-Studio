@@ -188,7 +188,7 @@ fn reason(backend: Backend, why: Blocked) -> String {
              INT8 in the launcher, then restart the game."
         ),
         Blocked::NotInstalled => {
-            format!("{name} frame generation is not installed. Install it under System in the launcher, then restart the game.")
+            format!("{name} frame generation files are missing. Place the matching DLLs beside the executable, then restart the game.")
         }
         Blocked::RequiresNvidia => format!("{name} needs an NVIDIA RTX GPU."),
         Blocked::Stopped => format!("{name} stopped after repeated errors. Restart the game to try it again."),
@@ -263,7 +263,7 @@ mod tests {
             (Blocked::XessChosen, "Restart required", "XeSS was chosen"),
             (Blocked::NeedsUnlock, "Restart required", "in the launcher"),
             (Blocked::Stopped, "Restart required", "errors"),
-            (Blocked::NotInstalled, "Not installed", "Install it"),
+            (Blocked::NotInstalled, "Not installed", "Place the matching DLLs beside the executable"),
             (Blocked::RequiresNvidia, "NVIDIA only", "NVIDIA RTX"),
             (Blocked::NoUpscaler, "Unavailable", "upscaling"),
             (Blocked::GameBuild, "Unavailable", "game build"),
@@ -353,7 +353,7 @@ mod tests {
     #[test]
     fn xess_that_is_not_installed_is_never_promised_for_the_next_start() {
         for (why, part) in [
-            (Blocked::NotInstalled, "XeSS frame generation is not installed. Install it"),
+            (Blocked::NotInstalled, "XeSS frame generation files are missing. Place the matching DLLs beside the executable"),
             (Blocked::Unsupported("XeSS could not start."), "XeSS could not start."),
         ] {
             let live = session(Err(Blocked::NeedsUnlock), Ok(TWO), Err(why));

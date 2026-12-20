@@ -113,13 +113,25 @@ pub struct LaunchOptions {
     pub ds_input: PlayStationInput,
     pub ds_triggers: bool,
     pub ds_trigger_strength: String,
+    pub ds_trigger_rumble: String,
     pub ds_lightbar: String,
+    pub ds_lightbar_idle: String,
     pub ds_haptics: bool,
-    /// Theseus 2.0: DualSense haptics gain in dB (-24..=24, default 8; slider on the controller card).
+    /// DualSense haptics gain in dB (-24..=24, default 20 matches PS5).
     pub ds_haptics_gain_db: i32,
-    /// Theseus 2.0: each trigger's own effect strength (strong/medium/weak/off).
+    /// Each trigger's own effect strength (strong/medium/weak/off).
     pub ds_trigger_strength_left: String,
     pub ds_trigger_strength_right: String,
+    pub ds_speaker: bool,
+    pub ds_speaker_gain_db: i32,
+    pub ds_police_radio: bool,
+    pub ds_haptics_ps5_layers: bool,
+    pub ds_haptics_band: bool,
+    pub ds_full_power: bool,
+    pub ds_create: String,
+    pub ds_ps5_drive: bool,
+    pub ds_speed_limiter: bool,
+    pub ds_touchpad: String,
     pub dstorage_cache_gb: Option<u64>,
     pub use_mfg_unlocker: bool,
     pub mfg_unlocker: PathBuf,
@@ -171,8 +183,8 @@ impl Default for LaunchOptions {
             stream_budget: None,
             card_budget: None,
             kept_mips_mb: None,
-            ultimate_edition: false,
-            vice_city_pack: false,
+            ultimate_edition: true,
+            vice_city_pack: true,
             dlss_preset: DEFAULT.into(),
             dlss_int8: "off".into(),
             rt: "hardware".into(),
@@ -196,11 +208,23 @@ impl Default for LaunchOptions {
             ds_input: PlayStationInput::Auto,
             ds_triggers: true,
             ds_trigger_strength: "strong".into(),
+            ds_trigger_rumble: "vibration".into(),
             ds_lightbar: "dynamic".into(),
+            ds_lightbar_idle: "off".into(),
             ds_haptics: true,
-            ds_haptics_gain_db: 8,
+            ds_haptics_gain_db: 20,
             ds_trigger_strength_left: "strong".into(),
-            ds_trigger_strength_right: "medium".into(),
+            ds_trigger_strength_right: "strong".into(),
+            ds_speaker: true,
+            ds_speaker_gain_db: 0,
+            ds_police_radio: true,
+            ds_haptics_ps5_layers: true,
+            ds_haptics_band: true,
+            ds_full_power: true,
+            ds_create: "console".into(),
+            ds_ps5_drive: true,
+            ds_speed_limiter: true,
+            ds_touchpad: "auto".into(),
             dstorage_cache_gb: None,
             use_mfg_unlocker: true,
             mfg_unlocker: PathBuf::new(),
@@ -469,6 +493,10 @@ impl Config {
             (-24..=24).contains(&options.ds_haptics_gain_db),
             "Haptics strength must be between -24 and +24 dB"
         );
+        ensure!(
+            (-24..=24).contains(&options.ds_speaker_gain_db),
+            "Controller speaker gain must be between -24 and +24 dB"
+        );
         for (label, value) in [
             ("Left trigger strength", options.ds_trigger_strength_left.as_str()),
             ("Right trigger strength", options.ds_trigger_strength_right.as_str()),
@@ -478,6 +506,22 @@ impl Config {
                 "Invalid {label}"
             );
         }
+        ensure!(
+            matches!(options.ds_trigger_rumble.as_str(), "vibration" | "wall"),
+            "Invalid trigger rumble mode"
+        );
+        ensure!(
+            matches!(options.ds_lightbar_idle.as_str(), "off" | "blue"),
+            "Invalid idle light bar mode"
+        );
+        ensure!(
+            matches!(options.ds_create.as_str(), "console" | "view"),
+            "Invalid Create button mode"
+        );
+        ensure!(
+            matches!(options.ds_touchpad.as_str(), "auto" | "map" | "split" | "off"),
+            "Invalid touchpad mode"
+        );
         ensure!(
             matches!(
                 self.theme.preset.as_str(),

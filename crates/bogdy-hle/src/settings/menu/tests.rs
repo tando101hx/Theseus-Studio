@@ -1035,6 +1035,6 @@ fn a_pinned_generator_still_warns_when_it_is_not_loaded() {
         let Row::Setting(row) = &v.rows[v.selected] else { panic!() };
         assert_eq!(row.control, Control::Fixed(label.into()));
         assert_eq!(row.tag.as_ref().unwrap().text, "Not installed");
-        assert!(v.info.notice.as_ref().unwrap().contains("not installed"));
+        assert!(v.info.notice.as_ref().unwrap().contains("files are missing"));
     }
 }

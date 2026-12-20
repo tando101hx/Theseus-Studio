@@ -252,7 +252,7 @@ fn clear_effects() {
 }
 
 /// Optional DualSense lightbar override via `BOGDY_DS_LIGHTBAR`
-/// (`#RRGGBB`, `RRGGBB`, `red`, `amber`, `magenta`, `white`).
+/// (`#RRGGBB`, `RRGGBB`, `blue`, `red`, `amber`, `magenta`, `white`, `off`).
 pub(super) fn configured_lightbar() -> Option<[u8; 3]> {
     static LIGHTBAR: std::sync::LazyLock<Option<[u8; 3]>> = std::sync::LazyLock::new(|| {
         let raw = std::env::var("BOGDY_DS_LIGHTBAR").ok()?;
@@ -265,6 +265,9 @@ fn parse_lightbar_color(raw: &str) -> Option<[u8; 3]> {
     let s = raw.trim();
     if s.eq_ignore_ascii_case("off") {
         return Some([0, 0, 0]);
+    }
+    if s.eq_ignore_ascii_case("blue") {
+        return Some([0x00, 0x00, 0xff]);
     }
     if s.eq_ignore_ascii_case("red") {
         return Some(title_presets::LIGHTBAR_RED);
@@ -403,6 +406,11 @@ pub(super) fn triggers() -> Triggers {
         _ => {}
     }
     // Theseus 2.0: each trigger uses its own live strength, falling back to the single one.
+    // When F10 turns triggers off (LIVE_TRIGGER_INTENSITY == Off), silence both sides even if
+    // per-trigger strengths were set earlier.
+    if trigger_intensity() == super::ps5_trigger::Intensity::Off {
+        return Triggers::default();
+    }
     let raw = per_trigger(lock_triggers(&HOOKED), lock_triggers(&LEVELS));
     let left = trigger_intensity_side(&LIVE_TRIGGER_INTENSITY_L);
     let right = trigger_intensity_side(&LIVE_TRIGGER_INTENSITY_R);
@@ -457,7 +465,7 @@ pub(super) fn set_live_trigger_intensity_left(spec: Option<&str>) {
 pub(super) fn set_live_trigger_intensity_right(spec: Option<&str>) {
     let intensity = match spec.map(str::trim).filter(|s| !s.is_empty()) {
         Some(s) => super::ps5_trigger::Intensity::parse(Some(s)),
-        None => super::ps5_trigger::Intensity::Medium,
+        None => super::ps5_trigger::Intensity::Strong,
     };
     LIVE_TRIGGER_INTENSITY_R.store(intensity as u8, std::sync::atomic::Ordering::Release);
 }
@@ -955,7 +963,7 @@ fn report_offsets(pad: Sony, report_id: u8, bluetooth: bool) -> Option<(usize, u
 /// and the touchpad click arrive as View, so View is taken back while only
 /// Create is held. The touchpad click (the map) is left as it is.
 fn apply_create_as_ps5(buttons: u32, create_held: bool, click_held: bool) -> u32 {
-    if create_held && !click_held { buttons & !VIEW } else { buttons }
+    super::touchpad::create_as_on_ps5(buttons, create_held, click_held)
 }
 
 fn raw_clicks(pad: Sony, report: &[u8], bluetooth: bool) -> (bool, bool) {
@@ -1093,11 +1101,10 @@ fn report(
     stop_motors: bool,
 ) -> Vec<u8> {
     let (low, high) = ((low >> 8) as u8, (high >> 8) as u8);
-    let min_usb = if pad == Sony::DualSense && lightbar.is_some() {
-        48
-    } else {
-        32
-    };
+    // Always send a full 48-byte USB report for DualSense so audio_control,
+    // audio_control2, motor power level, and speaker volume fields fit even
+    // when no lightbar override is attached.
+    let min_usb = if pad == Sony::DualSense { 48 } else { 32 };
     let mut r = vec![0u8; if bluetooth { 78 } else { length.max(min_usb) }];
     // Where the part both transports share (flags, then the motors) starts.
     let common = match (pad, bluetooth) {
@@ -1222,6 +1229,41 @@ pub(super) fn audio_path(speaker_live: bool, headphones: bool) -> AudioPath {
     }
 }
 
+/// Tracks `headphones_in` state with a short stability debounce so a single
+/// transient or unsettled USB status byte at connect time cannot flip the
+/// DualSense audio path off the speaker.
+#[derive(Clone, Copy, Debug, Default)]
+struct HeadphoneState {
+    confirmed: bool,
+    pending: bool,
+    streak: u8,
+}
+
+impl HeadphoneState {
+    /// Number of consecutive matching reports required before changing state.
+    const DEBOUNCE_REPORTS: u8 = 8;
+
+    fn update(&mut self, raw: bool) -> bool {
+        if raw == self.confirmed {
+            self.pending = raw;
+            self.streak = 0;
+            return false;
+        }
+        if raw == self.pending {
+            self.streak = self.streak.saturating_add(1);
+        } else {
+            self.pending = raw;
+            self.streak = 1;
+        }
+        if self.streak >= Self::DEBOUNCE_REPORTS {
+            self.confirmed = raw;
+            self.streak = 0;
+            return true;
+        }
+        false
+    }
+}
+
 /// Adds an audio path switch to a USB DualSense output report (`0x02`); any
 /// other report is left as it is. Speaker: output path 3 (the right channel
 /// to the speaker, which is fine since the `Pad` group is the same on both),
@@ -1268,9 +1310,9 @@ pub(super) fn headphones_in(pad: Sony, report: &[u8], bluetooth: bool) -> bool {
 static USB_ECHO: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 #[cfg(windows)]
-pub(super) use host::{hid_paths, pads_into, rumble, stop_rumble};
+pub(super) use host::{hid_paths, pads_into, rumble, stop_rumble, watch};
 #[cfg(all(windows, test))]
-use host::{pads,watch};
+use host::pads;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Mode {
@@ -1423,10 +1465,11 @@ mod host {
     use windows_sys::Win32::System::Threading::CreateEventW;
 
     use super::{
-        AudioPath, CONNECTED_NOW, DONGLE, PadState, RELEASING, SONY, Sony, Triggers,
-        audio_path, clear_effects, dongle_empty, effect_off, enabled, headphones_in, shown_lightbar,
+        AudioPath, CONNECTED_NOW, DONGLE, HeadphoneState, PadState, RELEASING, SONY, Sony,
+        Triggers, audio_path, clear_effects, dongle_empty, effect_off, enabled, headphones_in,
         mac, parse, raw_clicks, release_report, resolve_trigger_transition,
-        rumble_report_with_lightbar, serial_mac, sync_active_hooks, triggers, with_audio_path,
+        rumble_report_with_lightbar, serial_mac, shown_lightbar, sync_active_hooks, triggers,
+        with_audio_path,
     };
 
     /// How often to look for newly connected pads.
@@ -1500,7 +1543,9 @@ mod host {
             }
             if !haptics::bt_plays(shared.id) {
                 // The reader sends the rumble in its own reports meanwhile.
+                shared.rumble.store(0, Ordering::Relaxed);
                 quiet = bt::TAIL_REPORTS;
+                decimator = bt::Decimator::new();
                 synth = bt::RumbleSynth::new();
                 continue;
             }
@@ -2014,9 +2059,11 @@ mod host {
         let mut sent_lightbar: Option<[u8; 3]> = None;
         // Where a wired DualSense plays USB channels 1 and 2: the jack, the
         // pad's own default, until a report selects the speaker; and whether
-        // headphones are in it (from its input reports).
+        // headphones are in it (from its input reports, debounced).
         let mut sent_path = AudioPath::Jack;
-        let mut headphones = false;
+        let mut hp_state = HeadphoneState::default();
+        let mut logged_first_usb_status = false;
+        let mut path_write_error_logged = false;
         let wired_dualsense = kind == Sony::DualSense && !bluetooth;
         let mut write_failed = false;
         // The touchpad's gestures (`BOGDY_DS_TOUCHPAD`).
@@ -2061,7 +2108,9 @@ mod host {
             if event.is_null() {
                 break 'pad "no event";
             }
-            if !super::super::Feedback::current().enabled() { wanted = (0, 0); }
+            if !super::super::Feedback::current().allows() {
+                wanted = reader_rumble.motors(wired_dualsense, (0, 0));
+            }
             let wanted_triggers = triggers();
             let lightbar = shown_lightbar();
             let need_lightbar = lightbar.is_some() && lightbar != sent_lightbar;
@@ -2073,6 +2122,7 @@ mod host {
             }
             // While the Bluetooth stream plays the rumble, a new speed needs no report.
             let rumble_changed = wanted != sent && streaming.is_none();
+            let headphones = hp_state.confirmed;
             let wanted_path = if wired_dualsense {
                 audio_path(super::super::haptics::speaker_live(), headphones)
             } else {
@@ -2106,10 +2156,11 @@ mod host {
                 }
                 if need_path {
                     with_audio_path(&mut report, kind, bluetooth, wanted_path);
-                    sent_path = wanted_path;
                     tracing::info!(
                         speaker = wanted_path == AudioPath::Speaker,
                         headphones,
+                        report_len = report.len(),
+                        output_cap = reports.output,
                         "PlayStation pad audio: channels 1 and 2 to the {}",
                         match wanted_path {
                             AudioPath::Speaker => "speaker",
@@ -2118,6 +2169,20 @@ mod host {
                     );
                 }
                 let sent_ok = write(handle, wrote, &report);
+                if need_path {
+                    if sent_ok {
+                        sent_path = wanted_path;
+                        path_write_error_logged = false;
+                    } else if !path_write_error_logged && !RELEASING.load(Ordering::Acquire) {
+                        path_write_error_logged = true;
+                        tracing::warn!(
+                            pad = kind.name(),
+                            report_len = report.len(),
+                            error = %std::io::Error::last_os_error(),
+                            "PlayStation pad audio: path switch report failed; will retry"
+                        );
+                    }
+                }
                 #[cfg(test)]
                 if wired_dualsense && sent_ok {
                     let motors = u32::from(wanted != (0,0));
@@ -2127,9 +2192,12 @@ mod host {
                 if !sent_ok && !write_failed && !RELEASING.load(Ordering::Acquire)
                 {
                     write_failed = true;
-                    tracing::info!(
+                    tracing::warn!(
                         pad = kind.name(),
                         bluetooth,
+                        report_len = report.len(),
+                        output_cap = reports.output,
+                        error = %std::io::Error::last_os_error(),
                         "a PlayStation pad rumble report did not go out"
                     );
                 }
@@ -2202,7 +2270,28 @@ mod host {
             }
             let report = &reports.input[..got as usize];
             if wired_dualsense {
-                headphones = headphones_in(kind, report, bluetooth);
+                let hp_raw = headphones_in(kind, report, bluetooth);
+                if !logged_first_usb_status {
+                    logged_first_usb_status = true;
+                    tracing::info!(
+                        report_len = report.len(),
+                        report_id = format_args!("{:#04x}", report.first().copied().unwrap_or(0)),
+                        status0 = format_args!("{:#04x}", report.get(53).copied().unwrap_or(0)),
+                        status1 = format_args!("{:#04x}", report.get(54).copied().unwrap_or(0)),
+                        status2 = format_args!("{:#04x}", report.get(55).copied().unwrap_or(0)),
+                        hp_raw,
+                        output_cap = reports.output,
+                        speaker_live = super::super::haptics::speaker_live(),
+                        "PlayStation pad USB status: first input report"
+                    );
+                }
+                if hp_state.update(hp_raw) {
+                    tracing::info!(
+                        headphones = hp_state.confirmed,
+                        status1 = format_args!("{:#04x}", report.get(54).copied().unwrap_or(0)),
+                        "PlayStation pad headphones state changed"
+                    );
+                }
             }
             // The adapter without a pad: nothing held, and no pad listed.
             let state = if dongle && dongle_empty(report) {
@@ -2244,7 +2333,7 @@ mod host {
                 // A wired DualSense whose actuators the haptics player
                 // drives gets the rumble from it, mixed with the haptics (as
                 // the PS5 does); its motors over HID stay still.
-                wanted = reader_rumble.motors(kind == Sony::DualSense && !bluetooth, asked);
+                wanted = reader_rumble.motors(wired_dualsense, asked);
             }
         };
         // The haptics writer stops before the last reports, and before the
@@ -2537,6 +2626,43 @@ mod tests {
         assert_eq!(audio_path(true, false), AudioPath::Speaker);
         assert_eq!(audio_path(true, true), AudioPath::Jack);
         assert_eq!(audio_path(false, false), AudioPath::Jack);
+    }
+
+    #[test]
+    fn usb_dualsense_reports_always_fit_audio_path_fields() {
+        let r = rumble_report_with_lightbar(
+            Sony::DualSense,
+            false,
+            32,
+            0,
+            0,
+            Triggers::default(),
+            None,
+        );
+        assert!(r.len() >= 48, "len={} must fit audio_control2 at 38", r.len());
+        let mut with_spk = r;
+        with_audio_path(&mut with_spk, Sony::DualSense, false, AudioPath::Speaker);
+        assert_eq!(with_spk[1] & 0xa0, 0xa0);
+        assert_eq!(with_spk[1 + 7], 0x30);
+        assert_eq!(with_spk[2] & 0x80, 0x80);
+        assert_eq!(with_spk[1 + 37], 0x02);
+    }
+
+    #[test]
+    fn headphone_detect_debounces_transient_glitches() {
+        let mut s = HeadphoneState::default();
+        assert!(!s.confirmed);
+        // Single transient glitch never flips state.
+        assert!(!s.update(true));
+        assert!(!s.confirmed);
+        // Resets streak when back to false.
+        assert!(!s.update(false));
+        for _ in 0..HeadphoneState::DEBOUNCE_REPORTS - 1 {
+            assert!(!s.update(true));
+            assert!(!s.confirmed);
+        }
+        assert!(s.update(true));
+        assert!(s.confirmed);
     }
 
     #[test]

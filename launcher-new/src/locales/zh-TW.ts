@@ -2069,7 +2069,6 @@ export default {
   "Anisotropic filtering": "各向异性过滤",
   "Anti-Lag 2 frame limit": "Anti-Lag 2 帧率上限",
   "Card memory target": "显存目标",
-  "Discord Rich Presence": "Discord Rich Presence",
   "DualSense extras": "DualSense 扩展",
   "DualSense haptics": "DualSense 触觉反馈",
   "DualSense lightbar": "DualSense 灯条",

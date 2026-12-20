@@ -1,9 +1,9 @@
 [
   {
-    "name": "8 GiB manual 3600 MiB matches native Auto at a 7200 MiB budget",
+    "name": "8 GiB manual 2880 MiB matches native Auto at a 7200 MiB budget",
     "gpu": "NVIDIA GeForce RTX 3070", "arch": "ampere", "gb": 8,
-    "launch": {"streamBudget":3600}, "settings": {},
-    "observed": 7200, "estimate": 5650, "wineEstimate": 6010, "budget": 7200, "verdict": "fits",
+    "launch": {"streamBudget":2880}, "settings": {},
+    "observed": 7200, "estimate": 5650, "wineEstimate": 5794, "budget": 7200, "verdict": "fits",
     "flagged": [], "trim": []
   },
   {
@@ -14,10 +14,10 @@
     "flagged": [], "trim": []
   },
   {
-    "name": "Radeon 8 GiB uses half the available budget on both platforms",
+    "name": "Radeon 8 GiB uses two fifths of the available budget on native",
     "gpu": "AMD Radeon RX 6600", "arch": "rdna2", "gb": 8,
-    "launch": {"streamBudget":3400}, "settings": {},
-    "observed": 6800, "estimate": 5910, "wineEstimate": 5910, "budget": 6800, "verdict": "fits",
+    "launch": {"streamBudget":2720}, "settings": {},
+    "observed": 6800, "estimate": 5910, "wineEstimate": 6046, "budget": 6800, "verdict": "fits",
     "flagged": [], "trim": []
   },
   {

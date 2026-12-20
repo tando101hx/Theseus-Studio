@@ -27,8 +27,9 @@ pub(super) fn tabs(view: &SettingsView) -> impl Iterator<Item = (usize, Rect)> +
     const GAP: f32 = 2.0;
     let mut x = LOGO.right() + 16.0;
     view.tabs.iter().enumerate().map(move |(i, name)| {
+        let shown = crate::text::localize_ui(name);
         let available = (CLOSE.x - x) / (view.tabs.len() - i) as f32 - GAP;
-        let width = (measure(name, TAB) + 32.0).min(available.max(0.0));
+        let width = (measure(&shown, TAB) + 32.0).min(available.max(0.0));
         let rect = Rect::new(x, CLOSE.y, width, CLOSE.height);
         x = rect.right() + GAP;
         (i, rect)

@@ -16,7 +16,7 @@ export const groups: Partial<Record<SettingsTab, Group[]>> = {
     ['Frame generation', ['frame_generation', 'frame_generator']],
     ['Performance', ['antilag2', 'antilag2_max_fps', 'fps_mode', 'picture_mode', 'fsr_version', 'fsr_hudless', 'anisotropy']],
     ['Detail', ['texture_detail', 'draw_scale', 'crowd_density', 'traffic_density']],
-    ['Effects', ['motion_blur', 'depth_of_field', 'vignette', 'aim_vignette', 'dark_edges', 'heat_haze']],
+    ['Effects', ['motion_blur', 'depth_of_field', 'vignette', 'aim_vignette', 'dark_edges', 'heat_haze', 'weatherFix', 'rainFix']],
   ],
   display: [
     ['Screen', ['display_mode', 'resolution', 'ultrawide', 'vsync', 'frame_rate']],
@@ -26,10 +26,16 @@ export const groups: Partial<Record<SettingsTab, Group[]>> = {
   controls: [
     ['Mouse', ['nativeAim', 'aimSensitivity', 'sensitivity', 'invertY', 'menuMouse', 'wheelWeaponSwitch']],
     ['Keyboard', ['keybinds', 'prompts', 'nativeActions', 'autoPadLayout', 'keyboardDriving', 'vehicleAutoCenter', 'sprintMode']],
-    ['Controller', ['dsInput', 'dsTriggers', 'dsTriggerStrengthLeft', 'dsTriggerStrengthRight', 'dsHapticsGainDb', 'dsHaptics', 'dsLightbar', 'left_stick_sensitivity', 'left_stick_curve', 'right_stick_sensitivity', 'right_stick_curve']],
+    ['Controller', [
+      'dsInput', 'dsTriggers', 'dsTriggerStrengthLeft', 'dsTriggerStrengthRight', 'dsTriggerRumble',
+      'dsFullPower', 'dsHaptics', 'dsHapticsGainDb', 'dsHapticsPs5Layers', 'dsHapticsBand',
+      'dsSpeaker', 'dsSpeakerGainDb', 'dsPoliceRadio', 'dsLightbar', 'dsLightbarIdle',
+      'dsCreate', 'dsTouchpad', 'dsPs5Drive', 'dsSpeedLimiter',
+      'left_stick_sensitivity', 'left_stick_curve', 'right_stick_sensitivity', 'right_stick_curve',
+    ]],
   ],
   game: [
-    ['General', ['gameLanguage', 'skipIntro', 'discord_presence', 'autoMinimize']],
+    ['General', ['gameLanguage', 'skipIntro', 'autoMinimize']],
     ['Camera', ['first_person', 'first_person_fov']],
     ['Owned content', ['ultimateEdition', 'viceCityPack']],
   ],

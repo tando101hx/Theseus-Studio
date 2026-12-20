@@ -256,9 +256,6 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
   if (state.config?.linux?.pins && Object.hasOwn(state.config.linux.pins, key)) {
     return { disabled: true, offHint: t('Pinned in Settings → Launcher') }
   }
-  if (state.config.launch.dsInput === 'sdl' && ['dsTriggers', 'dsTriggerStrength', 'dsTriggerStrengthLeft', 'dsTriggerStrengthRight', 'dsLightbar'].includes(key)) {
-    return { disabled: true, offHint: t('SDL mode disables adaptive triggers and light bar. USB haptics still work.') }
-  }
   if (key === 'first_person_fov' && settingValue('first_person') !== 'on') {
     return { disabled: true, offHint: t('Turn on {0} first.', t('First-person view')) }
   }
@@ -571,13 +568,7 @@ function renderLaunchFieldRow(field: LaunchFieldMeta, customControl?: string): s
     desc = t('Other controllers pause while a PlayStation controller is connected.')
   }
   if (field.key === 'dsInput' && val === 'sdl') {
-    desc = t('SDL mode disables adaptive triggers and light bar. USB haptics still work.')
-    // Runtime checks cover the executable folder only. A custom BOGDY_SDL_PATH
-    // can still work, and a missing license alone does not prevent SDL loading.
-    const sdl = state.runtimesChecked && state.packages.find(pkg => pkg.id === 'sdl')
-    if (sdl && (sdl.missing.includes('SDL3.dll') || sdl.mismatched.includes('SDL3.dll'))) {
-      desc += ' ' + t('Check SDL3.dll in Runtimes or in your custom SDL folder.')
-    }
+    desc = t('SDL mode sends adaptive triggers, light bar and touchpad via SDL3 while the HID watcher handles speaker routing and haptics.')
   }
 
   if (field.control === 'dll') {
@@ -710,11 +701,9 @@ function renderPathSettingRow(key: keyof Paths): string {
     </div>`
 }
 
-// Theseus 2.0: NVIDIA-only / runtime-download options hidden from the launcher.
+// Theseus 2.2: NVIDIA-only / runtime-download options hidden from the launcher.
 const HIDDEN_KEYS = new Set(['dlssPreset', 'dlssInt8', 'useMfgUnlocker', 'mfgUnlocker', 'reflex', 'frame_warp', 'frame_warp_reach',
-  'ray_reconstruction', 'neural_rendering', 'neural_rendering_scale', 'dlss_preset', 'nvapi_cvv', 'autoRuntimes',
-  // Theseus 2.1: the experimental dynamic-weather / rain fixes break clouds and flash the sky; hidden until fixed.
-  'weatherFix', 'rainFix', 'rain_fix', 'weather_fix'])
+  'ray_reconstruction', 'neural_rendering', 'neural_rendering_scale', 'dlss_preset', 'nvapi_cvv', 'autoRuntimes'])
 
 function renderFieldByKey(key: string): string {
   if (HIDDEN_KEYS.has(key)) return ''

@@ -81,7 +81,7 @@ fn empty_config_has_the_windows_wire_defaults() {
         "launch": {
             "console": "series-s", "resolution": "default", "skipIntro": true,
             "streamBudget": null, "cardBudget": null, "keptMipsMb": null,
-            "ultimateEdition": false, "viceCityPack": false,
+            "ultimateEdition": true, "viceCityPack": true,
             "dlssPreset": "default", "dlssInt8": "off", "rt": "hardware", "mipBias": null,
             "subrenderWorkers": 0, "lazyPipelines": false, "prepareMode": "full",
             "perfOverlay": false, "hidePipelineBanner": false, "autoMinimize": true, "autoRuntimes": true,
@@ -89,7 +89,12 @@ fn empty_config_has_the_windows_wire_defaults() {
             "allowTearing": true, "vsync": false, "asyncCompute": true,
             "weatherFix": false, "rainFix": false, "gpuCrashDiagnostics": false,
             "dsInput": "auto", "dsTriggers": true, "dsTriggerStrength": "strong",
-            "dsLightbar": "dynamic", "dsHaptics": true, "dstorageCacheGb": null,
+            "dsTriggerRumble": "vibration", "dsLightbar": "dynamic", "dsLightbarIdle": "off",
+            "dsHaptics": true, "dsHapticsGainDb": 20, "dsTriggerStrengthLeft": "strong",
+            "dsTriggerStrengthRight": "strong", "dsSpeaker": true, "dsSpeakerGainDb": 0,
+            "dsPoliceRadio": true, "dsHapticsPs5Layers": true, "dsHapticsBand": true,
+            "dsFullPower": true, "dsCreate": "console", "dsPs5Drive": true,
+            "dsSpeedLimiter": true, "dsTouchpad": "auto", "dstorageCacheGb": null,
             "useMfgUnlocker": true, "mfgUnlocker": ""
         }
     }"#,

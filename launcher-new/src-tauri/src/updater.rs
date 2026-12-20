@@ -593,7 +593,7 @@ fn allowed_release_entry(raw: &str) -> Option<PathBuf> {
     let second = iter.next();
     match (first, second) {
         (
-            "Theseus-Engine.exe" | "Theseus-Engine.exe" | "Theseus-Launcher.exe" | "LICENSE" | "README.md"
+            "Theseus-Engine.exe" | "Theseus-Launcher.exe" | "LICENSE" | "README.md"
             | "CHANGELOG.md",
             None,
         ) => Some(clean),

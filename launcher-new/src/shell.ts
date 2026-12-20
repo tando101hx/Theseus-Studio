@@ -183,14 +183,13 @@ function updateSystemBadge(): void {
   const tab = el('tab-System')
   if (!badge || !tab) return
   const checks = state.setupChecks.filter(check => check.status === 'bad' || check.status === 'warn').length
-  const runtimes = 0
-  badge.hidden = checks + runtimes === 0
-  badge.textContent = String(checks + runtimes)
+  badge.hidden = checks === 0
+  badge.textContent = String(checks)
   if (badge.hidden) {
     tab.title = t('System')
     tab.removeAttribute('aria-description')
   } else {
-    const detail = t('PC checks needing attention · {0} · Runtimes pending · {1}', checks, runtimes)
+    const detail = t('PC checks needing attention · {0}', checks)
     tab.title = t('System') + ' · ' + detail
     tab.setAttribute('aria-description', detail)
   }
@@ -615,7 +614,7 @@ function normalizeTab(value: string): Tab {
 
 function selectTab(destination: string, focus = false): void {
   const next = destination === 'Play' && !state.firstRunPending ? 'Settings' : normalizeTab(destination)
-  const sub = destination === 'Runtimes' ? 'Runtimes' : destination === 'Setup' ? 'Health'
+  const sub = destination === 'Runtimes' || destination === 'Setup' ? 'Health'
     : next === state.tab ? state.subTab : next === 'Logs' ? 'Logs' : subTabs[next]?.[0] ?? ''
   if (state.tab !== next || sub !== state.subTab) {
     state.subTab = sub
@@ -628,14 +627,12 @@ function selectTab(destination: string, focus = false): void {
     if (state.tab === 'Settings' || state.tab === 'Play') void refreshSettings()
     if (state.tab === 'System') {
       void refreshPcChecks().then(updateSystemBadge)
-      if (!state.runtimeBusy && !state.runtimeAuto?.active) void refreshRuntimes()
     }
     if (state.tab === 'Saves') void refreshSaveSources()
     if (state.tab === 'Mods') void refreshMods()
   }
   if (focus) el('tab-' + primaryTab())?.focus()
-  if (destination === 'Runtimes' && focus) el('runtime-section')?.scrollIntoView({ block: 'start' })
-  if (destination === 'Setup') {
+  if (destination === 'Setup' || destination === 'Runtimes') {
     const canvas = el('canvas')
     if (canvas) canvas.scrollTop = 0
   }
@@ -732,8 +729,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       break
     case 'notice-open-runtimes':
       state.capturingBind = null
-      selectTab('Runtimes', true)
-      el(state.boot?.platform?.agility === false ? 'runtime-section' : 'package-agility')?.scrollIntoView({ block: 'nearest' })
+      selectTab('Setup', true)
       break
     case 'notice-pick-game':
       if (state.capturingBind) {
@@ -758,12 +754,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       await stopProcess()
       break
     case 'rail-status':
-      if (state.runtimeBusy || state.runtimeAuto?.active) {
-        const id = state.runtimeProgress?.id
-        selectTab('Runtimes', true)
-        const row = (id && el('progress-' + id)?.closest('.runtime-row')) || el('runtime-section')
-        row?.scrollIntoView({ block: 'center' })
-      } else if (state.process?.active || state.process?.failed) selectTab('Logs')
+      if (state.process?.active || state.process?.failed) selectTab('Logs')
       else selectTab(state.firstRunPending ? 'Play' : 'Settings')
       break
     case 'open-palette':
@@ -826,7 +817,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       resetExperimental()
       break
     case 'install-dlss-fg':
-      await installRuntimeIds(dlssFgStackState().missingIds)
+    case 'refresh-runtimes':
       break
     case 'reload-settings':
       await refreshSettings(true)
@@ -844,9 +835,6 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'changed-filter':
       state.changedOnly = !state.changedOnly
       redrawFilteredSettings()
-      break
-    case 'refresh-runtimes':
-      if (!state.runtimeBusy && !state.runtimeAuto?.active) await refreshRuntimes()
       break
     case 'copy-runtime-dir': {
       const dir = larpRootDir()
@@ -977,7 +965,7 @@ function mountShell(): void {
   listenForClose()
   window.addEventListener('resize', fitShell)
   void document.fonts.ready.then(fitShell)
-  const brandMark = `<svg class="brand-mark" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="30" height="30" aria-hidden="true" data-tauri-drag-region><rect x="6" y="6" width="108" height="108" rx="24" fill="var(--accent, #ffffff)"/><path d="M32 34h56v14H66v44H54V48H32Z" fill="var(--accent-fg, #0b0b0b)"/></svg>`
+  const brandMark = `<svg class="brand-mark" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="30" height="30" aria-hidden="true" data-tauri-drag-region><rect x="6" y="6" width="108" height="108" rx="24" fill="var(--accent, #ffffff)"/><path d="M47.09 86.67 54.01 47.56H32.71L35.27 33.17H96.39L93.9 47.56H72.6L65.75 86.67Z" fill="var(--accent-fg, #0b0b0b)"/></svg>`
   app.innerHTML = `
     <div class="app-frame" id="app-frame">
       <div class="titlebar" data-tauri-drag-region>

@@ -26,7 +26,8 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 use std::os::windows::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::sync::mpsc::{RecvTimeoutError, SyncSender};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
@@ -38,6 +39,7 @@ use super::{
     A, B, DOWN, KeyState, LEFT, LEFT_SHOULDER, LEFT_STICK, MENU, Motors, PADS, Packets, PadState,
     RIGHT, RIGHT_SHOULDER, RIGHT_STICK, Rumbler, Source, UP, VIEW, X, Y, host, lock,
 };
+use super::playstation::{self, Triggers};
 
 /// The thread's period. XInput is read at each poll (`super::POLL`, 8 ms);
 /// a snapshot is at most this much older than SDL's state when a poll
@@ -56,6 +58,39 @@ const RUMBLE_RESEND: Duration = Duration::from_secs(1);
 const TRIGGER_DOWN: i16 = 16384;
 
 const SDL_INIT_GAMEPAD: u32 = 0x2000;
+/// `SDL_GamepadType`: the PS4's pad, the PS5's (DualSense and DualSense Edge).
+const SDL_GAMEPAD_TYPE_PS4: c_int = 5;
+const SDL_GAMEPAD_TYPE_PS5: c_int = 6;
+/// How long the exit's [`release`] waits for the thread to send it.
+const RELEASE_WAIT: Duration = Duration::from_millis(250);
+/// Set while SDL's thread runs, so the exit waits for its release only then.
+static RUNNING: AtomicBool = AtomicBool::new(false);
+/// Set by the thread once every DualSense it has open was sent its release.
+static RELEASED: Mutex<bool> = Mutex::new(false);
+static RELEASED_NOW: Condvar = Condvar::new();
+
+/// At exit, after `playstation::stop_rumble` (which marks it): waits up to
+/// [`RELEASE_WAIT`] for SDL's thread to release the triggers of the
+/// DualSenses it has open. `false` when SDL is not running or did not
+/// answer in time. Safe to call more than once.
+pub(super) fn release() -> bool {
+    if !RUNNING.load(Ordering::Acquire) {
+        return false;
+    }
+    let done = RELEASED.lock().unwrap_or_else(PoisonError::into_inner);
+    let (done, _) = RELEASED_NOW
+        .wait_timeout_while(done, RELEASE_WAIT, |done| !*done)
+        .unwrap_or_else(PoisonError::into_inner);
+    *done
+}
+
+/// Whether SDL's pad type `kind` and `connection` state make a wired
+/// DualSense (`SDL_GAMEPAD_TYPE_PS5`, `SDL_JOYSTICK_CONNECTION_WIRED`): one
+/// whose actuators the haptics player may drive, and so play its rumble.
+fn wired_dualsense(kind: c_int, connection: c_int) -> bool {
+    const WIRED: c_int = 1;
+    kind == SDL_GAMEPAD_TYPE_PS5 && connection == WIRED
+}
 
 /// `SDL_GamepadButton` by position (south: Xbox A, PlayStation cross), and
 /// our bit for it. Touchpad click (20) maps to `VIEW` alongside Back (4),
@@ -170,37 +205,68 @@ api! {
     get_gamepad_button: c"SDL_GetGamepadButton" => unsafe extern "C" fn(Gamepad, c_int) -> bool,
     get_gamepad_axis: c"SDL_GetGamepadAxis" => unsafe extern "C" fn(Gamepad, c_int) -> i16,
     rumble_gamepad: c"SDL_RumbleGamepad" => unsafe extern "C" fn(Gamepad, u16, u16, u32) -> bool,
+    get_gamepad_type: c"SDL_GetGamepadType" => unsafe extern "C" fn(Gamepad) -> c_int,
+    send_gamepad_effect: c"SDL_SendGamepadEffect" => unsafe extern "C" fn(Gamepad, *const c_void, c_int) -> bool,
+    get_num_gamepad_touchpad_fingers: c"SDL_GetNumGamepadTouchpadFingers" => unsafe extern "C" fn(Gamepad, c_int) -> c_int,
+    get_gamepad_touchpad_finger: c"SDL_GetGamepadTouchpadFinger" => unsafe extern "C" fn(Gamepad, c_int, c_int, *mut bool, *mut f32, *mut f32, *mut f32) -> bool,
+    get_gamepad_connection_state: c"SDL_GetGamepadConnectionState" => unsafe extern "C" fn(Gamepad) -> c_int,
 }
 
 impl Api {
-    /// `SDL3.dll` from `BOGDY_SDL_PATH`'s folder or the executable's, and its
-    /// path.
+    /// Candidate folders for `SDL3.dll`: `BOGDY_SDL_PATH` when set, otherwise
+    /// the executable's folder followed by its parent folder (so launching
+    /// `XeSS-Multi\Theseus-Engine.exe` still finds a root `SDL3.dll`).
+    fn candidate_paths(explicit: Option<PathBuf>, exe_dir: &std::path::Path) -> Vec<PathBuf> {
+        if let Some(folder) = explicit {
+            return vec![folder.join("SDL3.dll")];
+        }
+        let mut paths = vec![exe_dir.join("SDL3.dll")];
+        if let Some(parent) = exe_dir.parent() {
+            paths.push(parent.join("SDL3.dll"));
+        }
+        paths
+    }
+
+    /// `SDL3.dll` from `BOGDY_SDL_PATH`'s folder, the executable's folder, or
+    /// its parent folder, and its path.
     fn load() -> Result<(Api, PathBuf), String> {
-        let folder = match std::env::var_os("BOGDY_SDL_PATH").filter(|p| !p.is_empty()) {
-            Some(folder) => PathBuf::from(folder),
-            None => std::env::current_exe()
+        let explicit = std::env::var_os("BOGDY_SDL_PATH")
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from);
+        let exe_dir = if explicit.is_some() {
+            PathBuf::new()
+        } else {
+            std::env::current_exe()
                 .map_err(|e| format!("no SDL3.dll: the executable's folder is not known ({e})"))?
                 .parent()
                 .map(PathBuf::from)
-                .unwrap_or_default(),
+                .unwrap_or_default()
         };
-        let path = folder.join("SDL3.dll");
-        let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-        // SAFETY: a terminated path.
-        let module = unsafe { LoadLibraryW(wide.as_ptr()) };
-        if module.is_null() {
-            return Err(format!(
-                "SDL3.dll not loaded from {} ({}; BOGDY_SDL_PATH names its folder)",
-                path.display(),
-                std::io::Error::last_os_error()
-            ));
+        let candidates = Self::candidate_paths(explicit, &exe_dir);
+        let mut errors = Vec::new();
+        for path in candidates {
+            let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+            // SAFETY: a terminated path.
+            let module = unsafe { LoadLibraryW(wide.as_ptr()) };
+            if module.is_null() {
+                errors.push(format!(
+                    "{} ({})",
+                    path.display(),
+                    std::io::Error::last_os_error()
+                ));
+                continue;
+            }
+            let api = Api::bind(|name| {
+                // SAFETY: a loaded module and a terminated name.
+                unsafe { GetProcAddress(module, name.as_ptr().cast()) }
+                    .ok_or_else(|| format!("{} has no {}", path.display(), name.to_string_lossy()))
+            })?;
+            return Ok((api, path));
         }
-        let api = Api::bind(|name| {
-            // SAFETY: a loaded module and a terminated name.
-            unsafe { GetProcAddress(module, name.as_ptr().cast()) }
-                .ok_or_else(|| format!("{} has no {}", path.display(), name.to_string_lossy()))
-        })?;
-        Ok((api, path))
+        Err(format!(
+            "SDL3.dll not loaded from {}; BOGDY_SDL_PATH names its folder",
+            errors.join(" or ")
+        ))
     }
 
     /// SDL's message for the last error on this thread.
@@ -377,8 +443,122 @@ struct Pad {
     gamepad: Gamepad,
     name: String,
     raw: Raw,
+    /// A wired DualSense: the haptics player may play its rumble.
+    wired_dualsense: bool,
     /// The speeds being held, and when they were last sent.
-    rumble: Option<(Motors, Instant)>,
+    rumble: Option<((u16, u16), Instant)>,
+    /// `SDL_GetGamepadType`'s answer, read when it opened.
+    kind: c_int,
+    /// The trigger effects and light bar it was sent last. A pad keeps the
+    /// last trigger effect it was sent, so it starts as if both triggers had
+    /// one: the first effect releases them.
+    sent_triggers: Triggers,
+    sent_lightbar: Option<[u8; 3]>,
+    /// Sent its release as the process exits.
+    released: bool,
+    /// This pad's touchpad gestures and swipe pulse.
+    touch: PadTouch,
+}
+
+impl Pad {
+    fn dualsense(&self) -> bool {
+        self.kind == SDL_GAMEPAD_TYPE_PS5
+    }
+
+    fn playstation(&self) -> bool {
+        self.kind == SDL_GAMEPAD_TYPE_PS4 || self.dualsense()
+    }
+}
+
+/// The touchpad tracker plus an expiring swipe pulse, feeding map pan
+/// and pinch zoom to the same `menumouse` queues as the HID path.
+#[derive(Default)]
+struct PadTouch {
+    tracker: super::touchpad::TouchpadTracker,
+    pulse: Option<(u32, Instant)>,
+}
+
+impl PadTouch {
+    fn apply(
+        &mut self,
+        mode: super::touchpad::TouchpadMode,
+        packets: &super::touchpad::TouchPackets,
+        click_held: bool,
+        create_held: bool,
+        buttons: u32,
+        now: Instant,
+    ) -> u32 {
+        let out = self.tracker.update(
+            mode,
+            packets,
+            click_held,
+            crate::mouselook::map_active(),
+            false,
+            now,
+        );
+        if out.map_pan != [0.0, 0.0] {
+            super::menumouse::on_touchpad_drag(out.map_pan[0], out.map_pan[1]);
+        }
+        if out.map_zoom != 0 {
+            super::menumouse::on_touchpad_zoom(out.map_zoom);
+        }
+        if out.clear_pulse {
+            self.pulse = None;
+        }
+        if out.pulse_buttons != 0 {
+            self.pulse = Some((out.pulse_buttons, now + super::touchpad::PULSE_DURATION));
+        }
+        let mut buttons = if out.click_as_menu {
+            super::touchpad::split_click(buttons, create_held)
+        } else {
+            buttons
+        };
+        match self.pulse {
+            Some((pulse, until)) if now < until => buttons |= pulse,
+            Some(_) => self.pulse = None,
+            None => {}
+        }
+        buttons
+    }
+}
+
+/// A PlayStation pad's touchpad now: its first two fingers and whether its
+/// click and Create are held, each on its own (`BUTTONS` gives both as View).
+fn touch_sample(
+    api: &Api,
+    pad: &Pad,
+) -> (super::touchpad::TouchPackets, bool, bool) {
+    // SAFETY: an open gamepad; its first touchpad, and room for each answer.
+    let fingers = unsafe {
+        let count = (api.get_num_gamepad_touchpad_fingers)(pad.gamepad, 0).clamp(0, 2);
+        std::array::from_fn(|finger| {
+            let (mut down, mut x, mut y, mut pressure) = (false, 0.0, 0.0, 0.0);
+            ((finger as c_int) < count
+                && (api.get_gamepad_touchpad_finger)(
+                    pad.gamepad,
+                    0,
+                    finger as c_int,
+                    &mut down,
+                    &mut x,
+                    &mut y,
+                    &mut pressure,
+                )
+                && down)
+                .then_some((finger as u8, x, y))
+        })
+    };
+    // SAFETY: an open gamepad and SDL's button numbers.
+    let (click_held, create_held) = unsafe {
+        (
+            (api.get_gamepad_button)(pad.gamepad, 20),
+            (api.get_gamepad_button)(pad.gamepad, 4),
+        )
+    };
+    (
+        super::touchpad::sdl_packets(pad.kind == SDL_GAMEPAD_TYPE_PS4, fingers),
+        click_held,
+        create_held,
+    )
 }
 
 /// A pad's state as SDL gives it: our button bits, the axes.
@@ -451,6 +631,12 @@ struct Thread<'a> {
     refused: Vec<u32>,
     /// SDL refused a rumble (said once).
     rumble_refused: bool,
+    /// Whether DualSense effects are sent (`BOGDY_DS_TRIGGERS`), read once.
+    effects: bool,
+    /// SDL refused a DualSense effect (said once).
+    effect_refused: bool,
+    /// The touchpad's gestures (`BOGDY_DS_TOUCHPAD`), read once.
+    touch_mode: super::touchpad::TouchpadMode,
 }
 
 /// The thread that owns SDL: starts it, tells `ready` how it went, then
@@ -470,6 +656,9 @@ fn run(ready: SyncSender<Result<String, String>>, shared: &Shared) {
         changes: [0; PADS],
         refused: Vec::new(),
         rumble_refused: false,
+        effects: playstation::hooks_enabled(),
+        effect_refused: false,
+        touch_mode: super::touchpad::mode(),
     };
     // The first poll sees the pads there are.
     thread.tick();
@@ -477,6 +666,7 @@ fn run(ready: SyncSender<Result<String, String>>, shared: &Shared) {
         thread.stop();
         return;
     }
+    RUNNING.store(true, Ordering::Release);
     loop {
         std::thread::sleep(TICK);
         thread.tick();
@@ -491,6 +681,7 @@ impl Thread<'_> {
         self.plug();
         self.read();
         self.rumble();
+        self.effects();
     }
 
     /// Closes the pads that went, opens those that came.
@@ -498,6 +689,7 @@ impl Thread<'_> {
         let Some(listed) = self.api.gamepads() else {
             return;
         };
+        let mut changed = false;
         for slot in 0..PADS {
             let Some(pad) = &self.pads[slot] else {
                 continue;
@@ -511,6 +703,7 @@ impl Thread<'_> {
             unsafe { (self.api.close_gamepad)(pad.gamepad) };
             self.pads[slot] = None;
             lock(&self.shared.pads)[slot] = None;
+            changed = true;
         }
         self.refused.retain(|id| listed.contains(id));
         for id in listed {
@@ -533,15 +726,50 @@ impl Thread<'_> {
             }
             // SAFETY: an open gamepad; its name or null.
             let name = unsafe { text((self.api.get_gamepad_name)(gamepad)) };
-            let is_playstation = is_playstation_name(&name);
-            tracing::info!(slot, is_playstation, "host pads: connected: {name}");
+            // SAFETY: an open gamepad.
+            let mut kind = unsafe { (self.api.get_gamepad_type)(gamepad) };
+            if (kind != SDL_GAMEPAD_TYPE_PS4 && kind != SDL_GAMEPAD_TYPE_PS5)
+                && is_playstation_name(&name)
+            {
+                let lower = name.to_ascii_lowercase();
+                kind = if lower.contains("dualsense") || lower.contains("ps5") {
+                    SDL_GAMEPAD_TYPE_PS5
+                } else {
+                    SDL_GAMEPAD_TYPE_PS4
+                };
+            }
+            let is_playstation = kind == SDL_GAMEPAD_TYPE_PS4 || kind == SDL_GAMEPAD_TYPE_PS5;
+            let wired_dualsense = if kind == SDL_GAMEPAD_TYPE_PS5 {
+                // SAFETY: an open gamepad.
+                unsafe {
+                    wired_dualsense(
+                        kind,
+                        (self.api.get_gamepad_connection_state)(gamepad),
+                    )
+                }
+            } else {
+                false
+            };
+            if wired_dualsense {
+                tracing::info!(slot, "host pads: a wired DualSense: its rumble is played with its haptics while they play");
+            }
+            tracing::info!(slot, is_playstation, kind, "host pads: connected: {name}");
             let raw = Raw::read(&self.api, gamepad);
             self.pads[slot] = Some(Pad {
                 id,
                 gamepad,
                 name,
                 raw,
+                wired_dualsense,
                 rumble: None,
+                kind,
+                sent_triggers: Triggers {
+                    left: [0xFF; 11],
+                    right: [0xFF; 11],
+                },
+                sent_lightbar: None,
+                released: false,
+                touch: PadTouch::default(),
             });
             self.changes[slot] = self.changes[slot].wrapping_add(1);
             lock(&self.shared.pads)[slot] = Some(Snapshot {
@@ -551,17 +779,39 @@ impl Thread<'_> {
                 changes: self.changes[slot],
                 is_playstation,
             });
+            changed = true;
+        }
+        if changed {
+            playstation::set_sdl_connected(self.pads.iter().flatten().any(|p| p.playstation()));
         }
     }
 
     /// The open pads' states into the snapshot.
     fn read(&mut self) {
         let mut changed = [None; PADS];
+        let now = Instant::now();
         for (slot, pad) in self.pads.iter_mut().enumerate() {
             let Some(pad) = pad else {
                 continue;
             };
-            let raw = Raw::read(&self.api, pad.gamepad);
+            let mut raw = Raw::read(&self.api, pad.gamepad);
+            if pad.playstation() {
+                let (packets, click_held, create_held) = touch_sample(&self.api, pad);
+                if self.touch_mode != super::touchpad::TouchpadMode::Off {
+                    raw.buttons = pad.touch.apply(
+                        self.touch_mode,
+                        &packets,
+                        click_held,
+                        create_held,
+                        raw.buttons,
+                        now,
+                    );
+                }
+                if pad.dualsense() {
+                    raw.buttons =
+                        super::touchpad::create_as_on_ps5(raw.buttons, create_held, click_held);
+                }
+            }
             if raw != pad.raw {
                 pad.raw = raw;
                 self.changes[slot] = self.changes[slot].wrapping_add(1);
@@ -570,7 +820,7 @@ impl Thread<'_> {
                     state: raw.state(),
                     down: raw.down(),
                     changes: self.changes[slot],
-                    is_playstation: is_playstation_name(&pad.name),
+                    is_playstation: pad.playstation(),
                 });
             }
         }
@@ -594,14 +844,20 @@ impl Thread<'_> {
             };
             let held = pad
                 .rumble
-                .filter(|(request, sent)| {
-                    request.speeds() == (0, 0) || sent.elapsed() >= RUMBLE_RESEND
-                })
-                .map(|(request, _)| request);
-            let Some(request) = asked[slot].or(held) else {
+                .filter(|(_, sent)| sent.elapsed() >= RUMBLE_RESEND)
+                .map(|(speeds, _)| speeds);
+            let new_request = asked[slot];
+            let Some(wanted) = new_request.map(Motors::speeds).or(held) else {
                 continue;
             };
-            let speeds @ (low, high) = request.speeds();
+            // A wired DualSense whose actuators the haptics player drives:
+            // the player mixes the title's rumble with the haptics, and SDL's
+            // motors stay still (rumble emulation would switch them off).
+            let speeds @ (low, high) = if pad.wired_dualsense && new_request.is_some() {
+                super::haptics::take_rumble(true, wanted)
+            } else {
+                wanted
+            };
             let stop = speeds == (0, 0);
             // SAFETY: an open gamepad.
             let sent = unsafe {
@@ -620,7 +876,70 @@ impl Thread<'_> {
                     self.api.error()
                 );
             }
-            pad.rumble = (!stop).then(|| (request, Instant::now()));
+            pad.rumble = (!stop).then(|| (speeds, Instant::now()));
+        }
+    }
+
+    /// The title's DualSense effects (adaptive triggers, light bar) to the
+    /// DualSenses open, as the HID reader sends them; their release once the
+    /// process is exiting. (The HID watcher stays open beside SDL for the
+    /// speaker path and rumble ownership, as in Frontier.)
+    fn effects(&mut self) {
+        let releasing = playstation::releasing();
+        if self.effects {
+            let (triggers, lightbar) = if releasing {
+                (Triggers::default(), None)
+            } else {
+                (playstation::triggers(), playstation::shown_lightbar())
+            };
+            for slot in 0..PADS {
+                let Some(pad) = self.pads[slot].as_mut().filter(|pad| pad.dualsense()) else {
+                    continue;
+                };
+                let effect = if releasing {
+                    if pad.released {
+                        continue;
+                    }
+                    pad.released = true;
+                    playstation::sdl_release_effect(pad.sent_lightbar.is_some())
+                } else {
+                    let new_lightbar = lightbar.is_some() && lightbar != pad.sent_lightbar;
+                    if triggers == pad.sent_triggers && !new_lightbar {
+                        continue;
+                    }
+                    let outgoing =
+                        playstation::resolve_trigger_transition(pad.sent_triggers, triggers);
+                    pad.sent_triggers = triggers;
+                    pad.sent_lightbar = lightbar;
+                    playstation::sdl_effect(outgoing, lightbar)
+                };
+                if effect[..2] == [0, 0] {
+                    continue;
+                }
+                // SAFETY: an open gamepad, and the effect's bytes.
+                let sent = unsafe {
+                    (self.api.send_gamepad_effect)(
+                        pad.gamepad,
+                        effect.as_ptr().cast(),
+                        effect.len() as c_int,
+                    )
+                };
+                if !sent && !self.effect_refused {
+                    self.effect_refused = true;
+                    tracing::warn!(
+                        slot,
+                        "host pads: SDL refused a DualSense effect, the triggers and light bar stay as they are: {}",
+                        self.api.error()
+                    );
+                }
+            }
+        }
+        if releasing {
+            let mut done = RELEASED.lock().unwrap_or_else(PoisonError::into_inner);
+            if !*done {
+                *done = true;
+                RELEASED_NOW.notify_all();
+            }
         }
     }
 
@@ -689,5 +1008,22 @@ mod tests {
         // Guide (5), Misc1 (15), Paddles (16..=19), Misc2+ (21..=25).
         assert_eq!(buttons_from(|b| matches!(b, 5 | 15..=19 | 21..=25)), 0);
         assert_eq!(buttons_from(|b| b == 0 || b == 6 || b == 20), A | MENU | VIEW);
+    }
+
+    #[test]
+    fn sdl3_candidate_paths_fall_back_to_parent_dir() {
+        let exe_dir = std::path::Path::new(r"F:\GTA6\Theseus\XeSS-Multi");
+        assert_eq!(
+            Api::candidate_paths(None, exe_dir),
+            vec![
+                exe_dir.join("SDL3.dll"),
+                std::path::PathBuf::from(r"F:\GTA6\Theseus\SDL3.dll"),
+            ]
+        );
+        let explicit = PathBuf::from(r"C:\Custom");
+        assert_eq!(
+            Api::candidate_paths(Some(explicit.clone()), exe_dir),
+            vec![explicit.join("SDL3.dll")]
+        );
     }
 }

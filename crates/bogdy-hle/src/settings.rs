@@ -443,9 +443,6 @@ fn ours(def: &Setting, value: Option<f64>) {
                     let preset = bogdy_game::settings::fps_preset(mode.as_deref());
                     crate::population::set_fps_mode(preset.map(|p| (p.people, p.cars)));
                 }
-                Switch::DiscordPresence => {
-                    crate::discord::set(crate::discord::enabled(bogdy_core::switches::var(switch.var()).as_deref()));
-                }
                 Switch::HapticsGainDb => {
                     let text = bogdy_core::switches::var(switch.var());
                     crate::modules::gameinput::set_haptics_gain_db(text.as_deref());
@@ -535,7 +532,6 @@ fn ours_status(def: &Setting) -> String {
         }
         Target::Switch(bogdy_game::settings::Switch::AntiLag2) => bogdy_gpu::antilag::status(),
         Target::Switch(bogdy_game::settings::Switch::NvapiCvv) => bogdy_gpu::nvapi::status(),
-        Target::Switch(bogdy_game::settings::Switch::DiscordPresence) => crate::discord::status(),
         Target::Readout => def.env.and_then(|v| std::env::var(v).ok()).unwrap_or_default(),
         Target::FirstPerson
         | Target::FirstPersonFov
@@ -728,13 +724,6 @@ fn options(path: &Path, file: &file::File) -> Vec<Opt> {
             );
             continue;
         };
-        // Theseus 2.2: the experimental dynamic-weather fix breaks clouds
-        // and flashes the sky on this title build; ignore its switch.
-        if o.def.key == "weather_fix" {
-            o.wanted = None;
-            o.env = None;
-            continue;
-        }
         if o.def.at_launch() {
             // Not read from the file; `default` there asks for nothing.
             if !e.value.eq_ignore_ascii_case("default") {
@@ -761,12 +750,6 @@ fn options(path: &Path, file: &file::File) -> Vec<Opt> {
         }
     }
     for o in &mut opts {
-        if o.def.key == "weather_fix" {
-            o.wanted = None;
-            o.env = None;
-            o.running = None;
-            continue;
-        }
         o.running = o.wanted;
     }
     opts

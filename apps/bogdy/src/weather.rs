@@ -71,6 +71,9 @@ static DAY0_WRAPS_FIXED: AtomicU32 = AtomicU32::new(0);
 
 // Game-thread state.
 static PENDING_SEASON_SYNC: AtomicBool = AtomicBool::new(true);
+const SEASON_SYNC_SETTLE_SEC: f32 = 3.0;
+const HOLD_EXPIRY_EARLY_TOLERANCE_SEC: i64 = 60;
+const HOLD_EXPIRY_LATE_TOLERANCE_SEC: i64 = 90_000;
 
 struct WatchdogState {
     last_story_rank: i32,
@@ -81,6 +84,7 @@ struct WatchdogState {
     last_clock_sec_key: i32,
     last_clock_adv_at: Option<Instant>,
     last_tick_at: Option<Instant>,
+    season_sync_accum_sec: f32,
     lock_accum_sec: f32,
     tracked_lock_type: i32,
     tracked_frozen: u8,
@@ -97,6 +101,7 @@ impl Default for WatchdogState {
             last_clock_sec_key: -1,
             last_clock_adv_at: None,
             last_tick_at: None,
+            season_sync_accum_sec: 0.0,
             lock_accum_sec: 0.0,
             tracked_lock_type: -2,
             tracked_frozen: 0,
@@ -862,6 +867,7 @@ extern "system" fn hook_weather_clock_load(save_buf: usize) -> u64 {
     PENDING_SEASON_SYNC.store(true, Ordering::Release);
     if let Ok(mut wd) = watchdog().lock() {
         wd.lock_accum_sec = 0.0;
+        wd.season_sync_accum_sec = 0.0;
         wd.mission_ended_at = None;
     }
     ret
@@ -911,6 +917,9 @@ unsafe fn sync_season_on_game_thread(t: &At, target_rank: i32) {
         let cyc = *set.cycles.add(dst_si);
         let cur_ci = get::<u32>(t.g(g.active_cycle_idx));
         let cur_si = get::<u32>(t.g(g.active_season_idx));
+        if cur_ci == dst_ci as u32 && cur_si == dst_si as u32 {
+            return;
+        }
 
         t.lock_mutex();
         t.set_weather_cycle_season(set.hash, cyc.hash);
@@ -941,7 +950,9 @@ extern "system" fn hook_update_dynamic() {
                 t.add_seconds(&mut shifted, (time_off * 86_400.0) as i32);
                 let now_sec = i64::from(t.epoch_seconds(&shifted, 1970));
                 let hold64 = i64::from(hold);
-                if hold64 < now_sec || hold64 > now_sec + 86_400 {
+                if hold64 + HOLD_EXPIRY_EARLY_TOLERANCE_SEC < now_sec
+                    || hold64 > now_sec + HOLD_EXPIRY_LATE_TOLERANCE_SEC
+                {
                     put::<i32>(t.g(g.hold_until_epoch_sec), 0);
                     tracing::debug!("weather: cleared stale/mismatched hold timer ({:+}h)", (hold64 - now_sec) / 3600);
                 }
@@ -1024,18 +1035,29 @@ extern "system" fn hook_update_dynamic() {
             }
 
             // Fix 6: Monotonic season reconciliation (never demotes subseasons).
+            // Wait until free-roam weather has settled with a running clock so
+            // initial spawn/save load does not snap the sky and clouds in one frame.
             if PENDING_SEASON_SYNC.load(Ordering::Acquire) {
                 if story_min_rank <= cur_rank {
                     PENDING_SEASON_SYNC.store(false, Ordering::Release);
+                    wd.season_sync_accum_sec = 0.0;
                 } else if on_mission == 0
                     && active_presets == 0
                     && force_type < 0
                     && frozen == 0
                     && over_type == -1
+                    && !release_in_flight
                     && !script_trans_active
+                    && clock_running
                 {
-                    PENDING_SEASON_SYNC.store(false, Ordering::Release);
-                    sync_target = Some(story_min_rank);
+                    wd.season_sync_accum_sec += elapsed_sec;
+                    if wd.season_sync_accum_sec >= SEASON_SYNC_SETTLE_SEC {
+                        PENDING_SEASON_SYNC.store(false, Ordering::Release);
+                        wd.season_sync_accum_sec = 0.0;
+                        sync_target = Some(story_min_rank);
+                    }
+                } else {
+                    wd.season_sync_accum_sec = 0.0;
                 }
             }
 
@@ -1092,12 +1114,15 @@ extern "system" fn hook_update_dynamic() {
 // Installation
 // ---------------------------------------------------------------------------
 
-/// Whether `BOGDY_WEATHER_FIX` asks for the fixes: opt-in, only when it is `1`.
+/// Whether `BOGDY_WEATHER_FIX` asks for the fixes: opt-in (`1` or `on`).
 ///
 /// The fixes patch a module of the title in memory and arm a season sync and a
 /// watchdog of their own, so they stay off until the user asks for them.
 fn parse_enabled(value: Option<&str>) -> bool {
-    value.is_some_and(|v| v.trim() == "1")
+    value.is_some_and(|v| {
+        let v = v.trim();
+        v == "1" || v.eq_ignore_ascii_case("on")
+    })
 }
 
 fn env_enabled() -> bool {
@@ -1301,6 +1326,8 @@ mod tests {
         assert!(!parse_enabled(Some("true")));
         assert!(parse_enabled(Some("1")));
         assert!(parse_enabled(Some(" 1 ")));
+        assert!(parse_enabled(Some("on")));
+        assert!(parse_enabled(Some(" ON ")));
     }
 
     /// If any detour fails mid-install, every previously placed patch/detour

@@ -24,10 +24,12 @@ impl Layout<'_> {
                     canvas.surface(r, 0.0, t.surface);
                     let mut middle = r.y + 9.0 + ROW / 2.0;
                     for line in heading {
+                        let line = text::localize_ui(&line);
                         left(&mut canvas, PAD, middle, &line, TITLE, if urgent { t.warn } else { t.fg });
                         middle += ROW;
                     }
                     for line in tip {
+                        let line = text::localize_ui(&line);
                         left(&mut canvas, PAD, middle, &line, LABEL, t.muted);
                         middle += ROW;
                     }
@@ -38,12 +40,14 @@ impl Layout<'_> {
                         widgets::meter(&mut canvas, t, bar, f.clamp(0.0, 1.0), false);
                     }
                     let label = text::localize(label);
+                    let value = text::localize_ui(&value);
                     left(&mut canvas, r.x, y, &label, LABEL, t.muted);
                     let colour = if warn { t.warn } else { t.fg };
                     right(&mut canvas, r.right(), y, &fit(&value, VALUE, 62.0), VALUE, colour);
                 }
                 Block::Line { label, value, warn } => {
                     let label = text::localize(label);
+                    let value = text::localize_ui(&value);
                     let end = left(&mut canvas, r.x, y, &label, LABEL, t.muted);
                     let width = if label.is_empty() { r.width } else { r.right() - end - 10.0 };
                     let colour = if warn { t.warn } else { t.fg };
@@ -73,23 +77,25 @@ fn rate(c: &mut Canvas, t: &Theme, r: Rect, displayed: f32, real: Option<f32>) {
     let number = TextStyle::new(Face::Bold, 22.0);
     let label = TextStyle::new(Face::Bold, 13.5);
     let digits = |fps: f32| format!("{:.0}", fps.clamp(0.0, 9999.0));
+    let fps = text::localize("FPS");
+    let real_fps = text::localize("real FPS");
     let real = real.map(digits);
     let side = real.as_ref().map_or(0.0, |value| {
-        measure(value, number) + 5.0 + measure("real FPS", label)
+        measure(value, number) + 5.0 + measure(&real_fps, label)
     });
-    let available = r.width - 8.0 - side.max(measure("FPS", units));
+    let available = r.width - 8.0 - side.max(measure(&fps, units));
     let displayed = digits(displayed);
     let mut style = TextStyle::new(Face::ItalicBlack, 50.0);
     style.size *= (available / measure(&displayed, style)).min(1.0);
     let x = left(c, r.x, r.center().y - 0.5, &displayed, style, t.fg) + 8.0;
     if let Some(value) = real {
-        left(c, x, r.y + 8.5, "FPS", units, t.muted);
+        left(c, x, r.y + 8.5, &fps, units, t.muted);
         // Both runs share the baseline of the lower line in the mock.
         let base = r.bottom() - 6.0;
         let advance = c.text(Point::new(x, base), &value, number, t.fg);
-        c.text(Point::new(x + advance + 5.0, base), "real FPS", label, t.muted);
+        c.text(Point::new(x + advance + 5.0, base), &real_fps, label, t.muted);
     } else {
-        left(c, x, r.bottom() - 10.0, "FPS", units, t.muted);
+        left(c, x, r.bottom() - 10.0, &fps, units, t.muted);
     }
 }
 
@@ -164,7 +170,8 @@ fn memory(c: &mut Canvas, t: &Theme, r: Rect, vram: &Vram) {
             c.rounded(Rect::new(x, y - 4.0, 8.0, 8.0), 2.0, colour);
             let amount = fit(&format!("{:.1}", gb(pool.bytes)), VALUE, column * 0.5);
             let end = right(c, x + column, y, &amount, VALUE, t.fg);
-            let label = fit(&pool.name, LABEL, end - x - POOL_LABEL_X - POOL_GAP);
+            let name = text::localize(&pool.name);
+            let label = fit(&name, LABEL, end - x - POOL_LABEL_X - POOL_GAP);
             left(c, x + POOL_LABEL_X, y, &label, LABEL, t.muted);
             index += 1;
             x += column + COLUMN_GAP;

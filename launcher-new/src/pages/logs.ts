@@ -20,8 +20,8 @@ function refineFailureNotice({ kind, message: raw, startupError, total }: Proces
       actions: [{ label: 'Open System', action: 'notice-open-setup', primary: true }, logs],
     }
     return {
-      text: 'Direct3D 12 failed to start (0x887E0003). Check the Agility SDK and install or repair it if needed.',
-      actions: [{ label: 'Open Runtimes', action: 'notice-open-runtimes', primary: true }, logs],
+      text: 'Direct3D 12 failed to start (0x887E0003). Check the bundled Agility SDK files next to the executable.',
+      actions: [{ ...logs, primary: true }],
     }
   }
   if (startupError === 'enhancedBarriers') {

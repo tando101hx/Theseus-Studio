@@ -162,6 +162,8 @@ fn hook(hwnd: HWND) {
         // Theseus 2.0: the visible identity (caption "Theseus | GTA VI"), brands 1.0-1.8.
         if wm::GetParent(hwnd).is_null() {
             wm::SetWindowTextW(hwnd, bogdy_gpu::branding::window_title_wide().as_ptr());
+            // Theseus 2.2: the T mark as the taskbar / Alt+Tab icon.
+            bogdy_gpu::branding::set_window_icon(hwnd);
         }
     }
 }

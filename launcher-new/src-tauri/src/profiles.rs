@@ -32,6 +32,10 @@ pub(crate) enum Action {
 const MAX_PROFILE_BYTES: u64 = 256 * 1024;
 const TRIGGER_STRENGTHS: &[&str] = &["strong", "medium", "weak", "off"];
 const LIGHTBAR_MODES: &[&str] = &["dynamic", "off", "blue", "red", "amber", "magenta", "white"];
+const TRIGGER_RUMBLE_MODES: &[&str] = &["vibration", "wall"];
+const LIGHTBAR_IDLE_MODES: &[&str] = &["off", "blue"];
+const CREATE_MODES: &[&str] = &["console", "view"];
+const TOUCHPAD_MODES: &[&str] = &["auto", "map", "split", "off"];
 
 #[derive(Serialize)]
 struct ProfileFile {
@@ -115,8 +119,13 @@ fn launch_hint(key: &str, default: &Value) -> String {
         "rt" => choices(&["hardware"]),
         "prepareMode" => choices(config::PREPARE_MODES),
         "dsInput" => choices(&["auto", "native", "sdl"]),
-        "dsTriggerStrength" => choices(TRIGGER_STRENGTHS),
+        "dsTriggerStrength" | "dsTriggerStrengthLeft" | "dsTriggerStrengthRight" => choices(TRIGGER_STRENGTHS),
+        "dsTriggerRumble" => choices(TRIGGER_RUMBLE_MODES),
         "dsLightbar" => choices(LIGHTBAR_MODES),
+        "dsLightbarIdle" => choices(LIGHTBAR_IDLE_MODES),
+        "dsCreate" => choices(CREATE_MODES),
+        "dsTouchpad" => choices(TOUCHPAD_MODES),
+        "dsHapticsGainDb" | "dsSpeakerGainDb" => "-24–24".into(),
         "subrenderWorkers" => "0, 5, 6, 7, 8".into(),
         "streamBudget" | "cardBudget" | "keptMipsMb" => {
             format!("1–{}, null", config::MAX_BUDGET_MB)
@@ -260,7 +269,15 @@ fn validate_selection(config: &Config) -> Result<()> {
     ensure!(
         launch.rt == "hardware"
             && TRIGGER_STRENGTHS.contains(&launch.ds_trigger_strength.as_str())
+            && TRIGGER_STRENGTHS.contains(&launch.ds_trigger_strength_left.as_str())
+            && TRIGGER_STRENGTHS.contains(&launch.ds_trigger_strength_right.as_str())
+            && TRIGGER_RUMBLE_MODES.contains(&launch.ds_trigger_rumble.as_str())
             && LIGHTBAR_MODES.contains(&launch.ds_lightbar.as_str())
+            && LIGHTBAR_IDLE_MODES.contains(&launch.ds_lightbar_idle.as_str())
+            && CREATE_MODES.contains(&launch.ds_create.as_str())
+            && TOUCHPAD_MODES.contains(&launch.ds_touchpad.as_str())
+            && (-24..=24).contains(&launch.ds_haptics_gain_db)
+            && (-24..=24).contains(&launch.ds_speaker_gain_db)
             && launch
                 .kept_mips_mb
                 .is_none_or(|amount| (1..=config::MAX_BUDGET_MB).contains(&amount)),
@@ -656,8 +673,8 @@ mod tests {
         assert!(!text.contains("private.dll"));
         let mut shared: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(shared["launch"]["mfgUnlocker"], "");
-        assert_eq!(shared["launch"]["ultimateEdition"], false);
-        assert_eq!(shared["launch"]["viceCityPack"], false);
+        assert_eq!(shared["launch"]["ultimateEdition"], true);
+        assert_eq!(shared["launch"]["viceCityPack"], true);
         assert_eq!(shared["launch"]["gameLanguage"], "auto");
         assert_eq!(shared["launch"]["disableNativeMods"], false);
         assert_eq!(shared["launch"]["autoMinimize"], true);

@@ -187,28 +187,76 @@ export const settingCopy: Record<string, SettingCopy> = {
   },
   dsInput: {
     label: 'PlayStation controller input',
-    description: 'Auto works for most controllers. Choose SDL if yours isn’t detected.',
+    description: 'Auto uses native HID for full DualSense features. SDL also sends adaptive triggers, light bar and touchpad via SDL3 with HID watcher.',
   },
   dsTriggers: {
     label: 'Adaptive triggers',
     description: 'DualSense trigger resistance. Strong matches the PS5 version.',
   },
+  dsTriggerRumble: {
+    label: 'Trigger rumble style',
+    description: 'Vibration follows the game pulse; Rigid wall turns trigger rumble into a steady stop.',
+  },
+  dsFullPower: {
+    label: 'Full trigger motor power',
+    description: 'Uses full PS5 motor power level so trigger effects match the console.',
+  },
   dsHaptics: {
     label: 'Haptic feedback',
-    description: 'Detailed DualSense vibration. Requires a USB connection.',
+    description: 'Detailed DualSense haptics over USB audio and Bluetooth (HID report 0x32).',
   },
-  dsLightbar: { label: 'Light bar', description: 'Game changes the color with what happens on screen.' },
   dsHapticsGainDb: {
     label: 'Haptics strength',
-    description: 'Actuator gain in dB (-24 to +24). Higher is stronger; 0 is the game’s own level.',
+    description: 'Actuator gain in dB (-24 to +24). Default +20 matches the PS5 level; 0 is the game’s own level.',
+  },
+  dsHapticsPs5Layers: {
+    label: 'PS5 haptic layers',
+    description: 'Enables the PS5 haptic layers while DualSense haptics play.',
+  },
+  dsHapticsBand: {
+    label: 'Actuator band limit (1.5 kHz)',
+    description: 'Filters actuator audio below 1.5 kHz to match DualSense voice coils.',
+  },
+  dsSpeaker: {
+    label: 'Controller speaker (USB)',
+    description: 'Plays phone calls and dial tones on the DualSense speaker over USB when no headphones are plugged in.',
+  },
+  dsSpeakerGainDb: {
+    label: 'Controller speaker gain',
+    description: 'DualSense speaker volume offset in dB (-24 to +24, default 0).',
+  },
+  dsPoliceRadio: {
+    label: 'Police radio on controller speaker',
+    description: 'Plays police radio chatter through the DualSense speaker while it is active.',
+  },
+  dsLightbar: { label: 'Light bar', description: 'Game changes the color with what happens on screen.' },
+  dsLightbarIdle: {
+    label: 'Idle light bar color',
+    description: 'Off matches PS5 while the game sets no color. Blue keeps the pad’s default blue glow.',
+  },
+  dsCreate: {
+    label: 'Create button behavior',
+    description: 'Matches PS5 by default (lone Create does nothing; touchpad click opens the map).',
+  },
+  dsTouchpad: {
+    label: 'Touchpad gestures',
+    description: 'Controls 1-finger map pan, 2-finger pinch zoom, D-pad swipes and optional right-half Menu click.',
+  },
+  dsPs5Drive: {
+    label: 'PS5 driving haptics',
+    description: 'Enables the PS5 engine haptics and motor-level hooks when driving.',
+  },
+  dsSpeedLimiter: {
+    label: 'Adaptive speed limiter',
+    description: 'Enables the PS5 Adaptive Speed Limiter throttle notch when driving.',
   },
   dsTriggerStrengthLeft: {
     label: 'Left trigger strength',
-    description: 'Effect strength of the left trigger on a DualSense.',
+    description: 'Effect strength of the left trigger on a DualSense (default Strong, PS5 level).',
   },
   dsTriggerStrengthRight: {
     label: 'Right trigger strength',
-    description: 'Effect strength of the right trigger on a DualSense.',
+    description: 'Effect strength of the right trigger on a DualSense (default Strong, PS5 level).',
   },
   left_stick_sensitivity: {
     label: 'Left stick sensitivity',

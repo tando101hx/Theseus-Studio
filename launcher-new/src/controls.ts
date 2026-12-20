@@ -156,19 +156,113 @@ export const launchFields: LaunchFieldMeta[] = [
   },
   {
     key: 'dsHaptics',
-    label: 'DualSense Haptics (USB)',
-    description: 'Connect by USB for detailed vibration effects.',
+    label: 'DualSense Haptics',
+    description: 'Detailed vibration over USB and Bluetooth (142-byte HID report 0x32).',
     control: 'toggle',
   },
   {
     key: 'dsHapticsGainDb',
     label: 'Haptics strength',
-    description: 'Actuator gain in dB: -24 to +24. Higher is stronger; 0 is the game’s own level.',
+    description: 'Actuator gain in dB: -24 to +24 (default +20, PS5 level). Higher is stronger; 0 is the game’s own level.',
     control: 'integer',
     min: -24,
     max: 24,
     unit: 'dB',
-    placeholder: '8',
+    placeholder: '20',
+  },
+  {
+    key: 'dsHapticsPs5Layers',
+    label: 'PS5 haptic layers',
+    description: 'Enable the PS5 haptic layers while DualSense haptics play.',
+    control: 'toggle',
+  },
+  {
+    key: 'dsHapticsBand',
+    label: 'Actuator band limit (1.5 kHz)',
+    description: 'Band-limit the actuator signal below 1.5 kHz as tuned for DualSense voice coils.',
+    control: 'toggle',
+  },
+  {
+    key: 'dsTriggerRumble',
+    label: 'Trigger rumble style',
+    description: 'Vibration follows the game pulse; Wall makes trigger rumble a rigid resistance wall.',
+    control: 'select',
+    choices: [
+      ['vibration', 'Vibration (PS5)'],
+      ['wall', 'Rigid wall'],
+    ],
+  },
+  {
+    key: 'dsFullPower',
+    label: 'Full trigger motor power',
+    description: 'Sets the DualSense motor power level to full like PS5. Turn off for softer PC-default triggers.',
+    control: 'toggle',
+  },
+  {
+    key: 'dsSpeaker',
+    label: 'Controller speaker (USB)',
+    description: 'Routes phone calls and dial tones to the DualSense speaker over USB.',
+    control: 'toggle',
+  },
+  {
+    key: 'dsSpeakerGainDb',
+    label: 'Controller speaker gain',
+    description: 'DualSense speaker volume offset in dB (-24 to +24, default 0).',
+    control: 'integer',
+    min: -24,
+    max: 24,
+    unit: 'dB',
+    placeholder: '0',
+  },
+  {
+    key: 'dsPoliceRadio',
+    label: 'Police radio on controller speaker',
+    description: 'Routes police radio audio through the DualSense speaker while it is active.',
+    control: 'toggle',
+  },
+  {
+    key: 'dsLightbarIdle',
+    label: 'Idle light bar color',
+    description: 'Off matches PS5 while the game sets no color. Blue keeps the pad’s default glow.',
+    control: 'select',
+    choices: [
+      ['off', 'Off (PS5)'],
+      ['blue', 'Blue (PC default)'],
+    ],
+  },
+  {
+    key: 'dsCreate',
+    label: 'Create button behavior',
+    description: 'Console matches PS5 (Create does nothing; touchpad click opens map). View restores Share as View.',
+    control: 'select',
+    choices: [
+      ['console', 'PS5 (ignore lone press)'],
+      ['view', 'Map to View'],
+    ],
+  },
+  {
+    key: 'dsTouchpad',
+    label: 'Touchpad gestures',
+    description: 'Auto enables map pan/zoom and gameplay D-pad swipes. Split also maps right-half click to Menu.',
+    control: 'select',
+    choices: [
+      ['auto', 'Auto (pan/zoom + swipes)'],
+      ['map', 'Map only (pan/zoom)'],
+      ['split', 'Split click (left View, right Menu)'],
+      ['off', 'Off (click only)'],
+    ],
+  },
+  {
+    key: 'dsPs5Drive',
+    label: 'PS5 driving haptics',
+    description: 'Enables the PS5 engine haptics and motor-level hooks when driving with a DualSense.',
+    control: 'toggle',
+  },
+  {
+    key: 'dsSpeedLimiter',
+    label: 'Adaptive speed limiter',
+    description: 'Enables the PS5 Adaptive Speed Limiter trigger notch when driving.',
+    control: 'toggle',
   },
   {
     key: 'dsTriggerStrengthLeft',
@@ -523,7 +617,12 @@ export const graphicsTabFields: string[] = [
 export const hdrSliderFields: string[] = ['hdr_peak_brightness', 'hdr_black_level', 'hdr_brightness', 'hdr_paper_white']
 
 /** Controller settings. */
-export const dualsenseFields: string[] = ['dsInput', 'dsTriggers', 'dsTriggerStrength', 'dsTriggerStrengthLeft', 'dsTriggerStrengthRight', 'dsLightbar', 'dsHaptics', 'dsHapticsGainDb']
+export const dualsenseFields: string[] = [
+  'dsInput', 'dsTriggers', 'dsTriggerStrength', 'dsTriggerStrengthLeft', 'dsTriggerStrengthRight',
+  'dsTriggerRumble', 'dsFullPower', 'dsHaptics', 'dsHapticsGainDb', 'dsHapticsPs5Layers',
+  'dsHapticsBand', 'dsSpeaker', 'dsSpeakerGainDb', 'dsPoliceRadio', 'dsLightbar', 'dsLightbarIdle',
+  'dsCreate', 'dsTouchpad', 'dsPs5Drive', 'dsSpeedLimiter',
+]
 
 /** Response of each controller stick (applied live). */
 export const stickFields: string[] = [
