@@ -453,10 +453,8 @@ fn ours(def: &Setting, value: Option<f64>) {
                     let word = bogdy_core::switches::var(switch.var());
                     match switch {
                         Switch::DsHaptics => {
-                            let on = word.as_deref().map(str::trim).is_some_and(|w| {
-                                w.eq_ignore_ascii_case("on") || w == "1" || w.eq_ignore_ascii_case("true")
-                            });
-                            if crate::modules::gameinput::set_haptics_live(on) {}
+                            let mode = word.as_deref().unwrap_or("auto");
+                            let _ = crate::modules::gameinput::set_haptics_live(mode);
                         }
                         Switch::DsTriggers => crate::modules::gameinput::set_triggers_live(
                             word.as_deref().unwrap_or("on"),

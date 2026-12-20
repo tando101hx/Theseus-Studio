@@ -686,7 +686,14 @@ static LIVE_LIGHTBAR: std::sync::Mutex<Option<Option<[u8; 3]>>> = std::sync::Mut
 pub(super) fn set_live_lightbar_spec(spec: Option<&str>) {
     let value = spec.map(str::trim).filter(|s| !s.is_empty());
     let choice = match value {
-        None | Some("default") | Some("dynamic") => None,
+        None => None,
+        Some(word)
+            if word.eq_ignore_ascii_case("default")
+                || word.eq_ignore_ascii_case("dynamic")
+                || word.eq_ignore_ascii_case("game") =>
+        {
+            None
+        }
         Some(word) => Some(parse_lightbar_color(word).or_else(|| match word.to_ascii_lowercase().as_str() {
             "blue" => Some([0x00, 0x00, 0xff]),
             "amber" => Some([0xff, 0x9a, 0x00]),

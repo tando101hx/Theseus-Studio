@@ -205,10 +205,11 @@ pub fn set_haptics_gain_db(spec: Option<&str>) {
     }
 }
 
-/// Theseus 2.2: DualSense haptics on/off live (F10). `false` switches the
-/// haptics player off, `true` on when the hooks allow.
-pub fn set_haptics_live(on: bool) -> bool {
-    haptics::set_live_mode(if on { "1" } else { "0" })
+/// Theseus 2.2/2.3.1: DualSense haptics live mode (`"auto"`, `"on"`/`"1"`,
+/// or `"off"`/`"0"`). Preserves the 3-state semantics instead of collapsing
+/// `"auto"` to off.
+pub fn set_haptics_live(mode: &str) -> bool {
+    haptics::set_live_mode(mode)
 }
 
 /// Theseus 2.2: DualSense adaptive triggers live from F10's on/off/auto word.

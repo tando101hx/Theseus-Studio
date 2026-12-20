@@ -1120,7 +1120,13 @@ pub(super) fn on_playstation_connected() {
         && !STOPPING.load(Ordering::Acquire)
         && !LIVE_DISABLED.load(Ordering::Acquire)
     {
-        start_player();
+        if PLAYER_STARTED.load(Ordering::Acquire) {
+            ACTIVE.store(true, Ordering::Release);
+            refresh_route_six();
+            sync_ps5_layers();
+        } else {
+            start_player();
+        }
         wake_player();
     }
 }
@@ -2091,15 +2097,32 @@ mod player {
             super::refresh_route_six();
             super::sync_ps5_layers();
             let _playing = Playing;
-            tracing::info!(
-                name,
-                channels,
-                rate,
-                bits,
-                buffer = size,
-                speaker = SPEAKER.load(Ordering::Relaxed),
-                "haptics: playing on the controller: PadHaptics on channels 3 and 4, the Pad group (speaker) on 1 and 2"
-            );
+            let active = super::ACTIVE.load(Ordering::Acquire);
+            let live_disabled = super::LIVE_DISABLED.load(Ordering::Acquire);
+            if active && !live_disabled {
+                tracing::info!(
+                    name,
+                    channels,
+                    rate,
+                    bits,
+                    buffer = size,
+                    speaker = SPEAKER.load(Ordering::Relaxed),
+                    speaker_live = super::speaker_live(),
+                    "haptics: playing on the controller: PadHaptics on channels 3 and 4, the Pad group (speaker) on 1 and 2"
+                );
+            } else {
+                tracing::info!(
+                    name,
+                    channels,
+                    rate,
+                    bits,
+                    buffer = size,
+                    active,
+                    live_disabled,
+                    speaker = SPEAKER.load(Ordering::Relaxed),
+                    "haptics: controller audio endpoint opened, but DualSense haptics capture is disabled"
+                );
+            }
             let target = TARGET_FRAMES.min(size);
             let mut frames = vec![[0f32; 2]; size as usize];
             let mut spoken = vec![[0f32; 2]; size as usize];
@@ -2871,6 +2894,8 @@ mod tests {
         assert_eq!(parse_haptics_setting(None), HapticsSetting::Auto);
         assert_eq!(parse_haptics_setting(Some("")), HapticsSetting::Auto);
         assert_eq!(parse_haptics_setting(Some("   ")), HapticsSetting::Auto);
+        assert_eq!(parse_haptics_setting(Some("auto")), HapticsSetting::Auto);
+        assert_eq!(parse_haptics_setting(Some(" AUTO ")), HapticsSetting::Auto);
         assert_eq!(parse_haptics_setting(Some("0")), HapticsSetting::Off);
         // Windows cmd `set BOGDY_DS_HAPTICS=0 && ...` leaves a trailing space.
         assert_eq!(parse_haptics_setting(Some("0 ")), HapticsSetting::Off);
@@ -2951,7 +2976,49 @@ mod tests {
         // 34: jmp [rip+0]; dq one
         assert_eq!(&code[34..40], &[0xff, 0x25, 0, 0, 0, 0]);
         assert_eq!(u64::from_le_bytes(code[40..48].try_into().unwrap()), one as u64);
-        // Out of rel32 range is rejected cleanly.
-        assert!(ps5_layers_stub(at, at + 0x1_0000_0000, one, zero_next).is_none());
+        assert!(
+            ps5_layers_stub(at, at + 0x1_0000_0000, one, zero_next).is_none()
+        );
+    }
+
+    #[test]
+    fn set_live_mode_preserves_auto_and_off_transitions() {
+        static LOCK: Mutex<()> = Mutex::new(());
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset_for_test();
+        HOOKED.store(true, Ordering::Release);
+        PLAYER_STARTED.store(true, Ordering::Release);
+
+        // Off disables capture.
+        assert!(set_live_mode("off"));
+        assert!(LIVE_DISABLED.load(Ordering::Acquire));
+        assert!(!ACTIVE.load(Ordering::Acquire));
+
+        // ForceOn re-enables capture and clears LIVE_DISABLED.
+        assert!(set_live_mode("on"));
+        assert!(!LIVE_DISABLED.load(Ordering::Acquire));
+        assert!(ACTIVE.load(Ordering::Acquire));
+
+        // Auto must NOT disable LIVE_DISABLED (regression from v2.2/v2.3.0).
+        assert!(set_live_mode("auto"));
+        assert!(!LIVE_DISABLED.load(Ordering::Acquire));
+        assert_eq!(ACTIVE.load(Ordering::Acquire), super::super::playstation::present());
+
+        // Switching back to "0" disables again.
+        assert!(set_live_mode("0"));
+        assert!(LIVE_DISABLED.load(Ordering::Acquire));
+        assert!(!ACTIVE.load(Ordering::Acquire));
+
+        // If a PlayStation pad connects after auto started with none present,
+        // wait: LIVE_DISABLED is cleared by "auto" so on_playstation_connected activates.
+        assert!(set_live_mode("auto"));
+        assert!(!LIVE_DISABLED.load(Ordering::Acquire));
+        ACTIVE.store(false, Ordering::Release);
+        on_playstation_connected();
+        assert!(ACTIVE.load(Ordering::Acquire));
+
+        reset_for_test();
+        HOOKED.store(false, Ordering::Release);
+        PLAYER_STARTED.store(false, Ordering::Release);
     }
 }
