@@ -42,6 +42,7 @@ function fixture() {
   const pane = { setAttribute: (key, value) => { pane[key] = value } }
   const page = label => ({ render: () => label })
   const state = {
+    closeDropdown() {}, syncDropdowns() {}, dropdownTarget: field => field,
     esc: String, tx: String, document: { querySelector: () => ({ focus: () => calls.push('focus row') }) },
     tab: 'Play', icons: {}, canvas, pane, calls,
     playPage: page('play'), settingsPage: page('settings'), savesPage: page('saves'),

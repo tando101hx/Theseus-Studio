@@ -1186,6 +1186,12 @@ unsafe fn restore_code_bytes(target: usize, orig: &[u8]) {
 /// if this build has a weather hook table (`bogdy_game::hooks::Hooks::weather`).
 /// Call before the title runs.
 pub fn install(blake3_hex: &str, base: usize) {
+    if bogdy_game::variable_weather::is_active() {
+        tracing::info!(
+            "weather: built-in BOGDY_WEATHER_FIX skipped because VarIableWeather 0.2.2 is enabled"
+        );
+        return;
+    }
     if !env_enabled() {
         tracing::debug!("weather: not installed (BOGDY_WEATHER_FIX=1 installs the fixes)");
         return;

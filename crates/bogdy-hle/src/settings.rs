@@ -82,6 +82,31 @@ fn layer_default(def: &Setting) -> Option<&'static str> {
     }
 }
 
+// Adapted from larp-more-better v0.8.0 b72e757d06 (GPL-3.0-or-later).
+fn protect_jitter() -> bool {
+    jitter_required(
+        bogdy_gpu::dlss::external_requested(),
+        std::env::var("BOGDY_ALLOW_TAA_OFF").ok().as_deref(),
+    )
+}
+
+fn jitter_required(external: bool, allow_off: Option<&str>) -> bool {
+    external && !allow_off.is_some_and(|v| v.trim() == "1")
+}
+
+// The upscaler itself bypasses the title's settings manager. Re-submit
+// an explicit Off when switching either way, respecting pending edits.
+fn queue_taa_for_switch(opts: &mut [Opt]) -> bool {
+    if let Some(o) = opts.iter_mut().find(|o| o.def.key == "taa")
+        && o.queued.is_none()
+        && o.written() == Some(0.0)
+    {
+        o.queued = Some(o.running);
+        return true;
+    }
+    false
+}
+
 impl Opt {
     /// The number this run writes, if any.
     fn written(&self) -> Option<f64> {
@@ -89,6 +114,22 @@ impl Opt {
             .as_ref()
             .map(|e| e.1)
             .or_else(|| self.running.map(|i| self.def.choices[i].value))
+    }
+
+    // A live block may already contain our zero from native TAAU. Use
+    // the original positive title choice or its documented default (1).
+    fn block_value(&self, protect: bool, title: Option<f64>) -> Option<f64> {
+        let value = self.written();
+        if protect && self.def.key == "taa" && value == Some(0.0) {
+            static NOTE: std::sync::Once = std::sync::Once::new();
+            NOTE.call_once(|| {
+                tracing::warn!(
+                    "settings: ignoring taa = 0 to preserve temporal upscaler jitter (BOGDY_ALLOW_TAA_OFF=1 to override)"
+                )
+            });
+            return Some(title.filter(|&v| v > 0.0).unwrap_or(1.0));
+        }
+        value
     }
 
     /// When a change takes effect in this run. One of the layer's own
@@ -233,6 +274,17 @@ fn parse_panel_scale_env(text: &str, min: u32, max: u32) -> Option<f64> {
     parse_scale_env(text, f64::from(min) / 100.0, f64::from(max) / 100.0)
 }
 
+fn parse_color_filter_env(text: &str) -> Option<f64> {
+    let text = text.trim();
+    let percent = text
+        .strip_suffix('%')
+        .unwrap_or(text)
+        .trim()
+        .parse::<f64>()
+        .ok()?;
+    (percent.is_finite() && (0.0..=100.0).contains(&percent)).then_some(percent)
+}
+
 fn parse_scale_env(text: &str, min: f64, max: f64) -> Option<f64> {
     let t = text.trim();
     let v = if let Some(pct) = t.strip_suffix('%') {
@@ -329,6 +381,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         | Target::NeuralRendering
         | Target::NeuralRenderingScale
         | Target::RainFix
+        | Target::VariableWeather
         | Target::StickSensitivity(_)
         | Target::StickCurve(_)
         | Target::PerfAlerts => None,
@@ -347,6 +400,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             _ => parse_panel_scale_env(&text, 75, 200),
         },
         Target::HdrPaperWhite => bogdy_gpu::hdr::parse_paper_white(&text).map(f64::from),
+        Target::ColorFilter => parse_color_filter_env(&text),
     };
     match value {
         Some(v) => Some((text.trim().to_owned(), v)),
@@ -417,7 +471,9 @@ fn ours(def: &Setting, value: Option<f64>) {
         Target::HdrPaperWhite => bogdy_gpu::hdr::ask_paper_white(value.map(|v| v as f32)),
         Target::CrowdDensity => crate::population::set_crowd(value.map(|v| v as f32)),
         Target::TrafficDensity => crate::population::set_traffic(value.map(|v| v as f32)),
+        Target::ColorFilter => bogdy_gpu::color_filter::ask(value),
         Target::RainFix => RAIN_FIX.store(value.map_or(0, |v| if v == 0.0 { 1 } else { 2 }), Ordering::Relaxed),
+        Target::VariableWeather => {}
         Target::PanelScale => panels::apply(def, value),
         Target::StickSensitivity(stick) => sticks::set_sensitivity(stick, value.unwrap_or(1.0)),
         Target::StickCurve(stick) => sticks::set_quadratic(stick, value == Some(1.0)),
@@ -507,6 +563,15 @@ fn ours_status(def: &Setting) -> String {
             "Rain Fix unavailable. Requires the weather hook for build 1.0.2.1.".into()
         }
         Target::RainFix => String::new(),
+        Target::VariableWeather => match bogdy_game::variable_weather::read_enabled() {
+            Some(_) => String::new(),
+            None => "VarIableWeather.dll not found in mods.".into(),
+        },
+        Target::Switch(bogdy_game::settings::Switch::WeatherFix)
+            if bogdy_game::variable_weather::is_active() =>
+        {
+            "Paused while VarIableWeather 0.2.2 is on.".into()
+        }
         Target::Reflex => bogdy_gpu::reflex::status(),
         Target::FrameWarp | Target::FrameWarpReach => bogdy_gpu::framewarp::status(),
         Target::FrameGeneration => bogdy_gpu::dlssfg::status(),
@@ -521,6 +586,7 @@ fn ours_status(def: &Setting) -> String {
         Target::CrowdDensity => crate::population::crowd_status(),
         Target::TrafficDensity => crate::population::traffic_status(),
         Target::PerfAlerts => bogdy_gpu::overlay::advisor::status(),
+        Target::ColorFilter => bogdy_gpu::color_filter::status(),
         Target::StickSensitivity(_) | Target::StickCurve(_) => {
             if crate::mouselook::pad_screens_supported() {
                 String::new()
@@ -591,6 +657,18 @@ fn save_choice(
     def: &Setting,
     value: &str,
 ) -> std::io::Result<()> {
+    if def.target == Target::VariableWeather {
+        if let Some(on) = match value {
+            "on" | "1" => Some(true),
+            "off" | "0" => Some(false),
+            "default" => Some(true),
+            _ => None,
+        } {
+            if bogdy_game::variable_weather::paths().is_some() {
+                bogdy_game::variable_weather::write_enabled(on)?;
+            }
+        }
+    }
     let previous = read_settings(path)?;
     let mut pending = match &previous {
         Some(text) => file::File::parse(text),
@@ -748,6 +826,11 @@ fn options(path: &Path, file: &file::File) -> Vec<Opt> {
         }
     }
     for o in &mut opts {
+        if o.def.target == Target::VariableWeather {
+            if let Some(on) = bogdy_game::variable_weather::read_enabled() {
+                o.wanted = Some(usize::from(on));
+            }
+        }
         o.running = o.wanted;
     }
     opts
@@ -993,8 +1076,10 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::DrawScale
             | Target::CrowdDensity
             | Target::TrafficDensity
+            | Target::ColorFilter
             | Target::PanelScale
             | Target::RainFix
+            | Target::VariableWeather
             | Target::StickSensitivity(_)
             | Target::StickCurve(_)
             | Target::PerfAlerts
@@ -1043,8 +1128,10 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::DrawScale
             | Target::CrowdDensity
             | Target::TrafficDensity
+            | Target::ColorFilter
             | Target::PanelScale
             | Target::RainFix
+            | Target::VariableWeather
             | Target::StickSensitivity(_)
             | Target::StickCurve(_)
             | Target::PerfAlerts
@@ -1161,6 +1248,7 @@ pub unsafe fn applying(block: *mut u8) {
     let first = !s.applied;
     s.applied = true;
     let draw_scale = draw_scale_value(&s.opts);
+    let protect = protect_jitter();
     let mut ours = Vec::new();
     for o in &mut s.opts {
         // SAFETY: the caller's block.
@@ -1175,7 +1263,7 @@ pub unsafe fn applying(block: *mut u8) {
         } else {
             was
         };
-        match o.written() {
+        match o.block_value(protect, o.title.or(Some(was))) {
             None => {
                 if first
                     || o.title.is_none()
@@ -1488,6 +1576,7 @@ pub unsafe fn asking(manager: usize) {
     unsafe {
         std::ptr::copy_nonoverlapping((manager + m.current_at) as *const u8, block, BLOCK_SIZE)
     };
+    let protect = protect_jitter();
     let mut given = Vec::new();
     let mut live_frame_rate = None;
     let mut recalc_draw_scale = false;
@@ -1506,7 +1595,7 @@ pub unsafe fn asking(manager: usize) {
                 pick.map_or("default", |i| o.def.choices[i].text)
             ));
         } else if o.def.target.in_block()
-            && let Some(v) = pick.map(|i| o.def.choices[i].value).or(o.title)
+            && let Some(v) = o.block_value(protect, o.title).or(o.title)
         {
             // SAFETY: our copy, BLOCK_SIZE bytes.
             unsafe { put(block, o.def.target, v) };
@@ -2365,6 +2454,57 @@ mod tests {
         assert_eq!(parse(def, "off"), Some(Some(0)));
         assert_eq!(parse(def, "on"), Some(Some(1)));
         assert_eq!(parse(def, "unknown"), None);
+    }
+
+    #[test]
+    fn taa_off_survives_boot_and_live_upscaler_switches() {
+        let file = file::File::parse("taa = 0\n");
+        let mut opts = options(Path::new("settings.ini"), &file);
+        opts.retain(|o| o.def.key == "taa");
+        let mut block = [0u8; BLOCK_SIZE];
+        let taa = &mut opts[0];
+        taa.title = Some(2.0);
+        let saved = taa.wanted;
+        for (protect, expected) in [(true, 2), (false, 0), (true, 2), (false, 0)] {
+            let taa = &opts[0];
+            let v = taa.block_value(protect, taa.title).unwrap();
+            // SAFETY: the TAA target lies within this full settings block.
+            unsafe { put(block.as_mut_ptr(), taa.def.target, v) };
+            assert_eq!(i32::from_ne_bytes(block[0x4cc..0x4d0].try_into().unwrap()), expected);
+            assert_eq!(taa.wanted, saved);
+            assert_eq!(taa.written(), Some(0.0));
+            assert!(queue_taa_for_switch(&mut opts));
+            assert_eq!(opts[0].queued.take(), Some(saved));
+        }
+        assert_eq!(file.text(), "taa = 0\n");
+    }
+
+    #[test]
+    fn taa_guard_preserves_defaults_overrides_and_pending_edits() {
+        let mut opts = options(Path::new("settings.ini"), &file::File::parse("taa = 0"));
+        opts.retain(|o| o.def.key == "taa");
+        assert_eq!(opts[0].block_value(true, Some(0.0)), Some(1.0));
+        assert!(!jitter_required(false, None));
+        assert!(jitter_required(true, None));
+        assert!(jitter_required(true, Some("0")));
+        assert_eq!(opts[0].block_value(jitter_required(true, Some("1")), Some(1.0)), Some(0.0));
+        opts[0].queued = Some(None);
+        assert!(!queue_taa_for_switch(&mut opts));
+        assert_eq!(opts[0].queued, Some(None));
+        for pick in [None, Some(1), Some(2)] {
+            opts[0].running = pick;
+            assert_eq!(opts[0].block_value(true, Some(1.0)), opts[0].written());
+        }
+    }
+
+    #[test]
+    fn color_filter_env_accepts_percent_values_only_within_range() {
+        for (text, value) in [("0", 0.0), ("50%", 50.0), (" 100 ", 100.0)] {
+            assert_eq!(parse_color_filter_env(text), Some(value), "{text}");
+        }
+        for text in ["-1", "100.1", "NaN", "inf", "bad"] {
+            assert_eq!(parse_color_filter_env(text), None, "{text}");
+        }
     }
 
     #[test]

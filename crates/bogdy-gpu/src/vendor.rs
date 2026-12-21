@@ -1282,6 +1282,7 @@ mod tests {
             ),
             ("host.rs", "let wine = on_wine();"),
             ("host.rs", "let wine = on_wine();"),
+            ("memory_saver.rs", "let wine = crate::host::on_wine();"),
             ("nvprofile.rs", "if crate::host::on_wine() {"),
             ("pipeline/blobs.rs", "if !crate::host::on_wine() {"),
             (

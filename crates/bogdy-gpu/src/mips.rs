@@ -2796,7 +2796,10 @@ impl Store {
             self.trim_to_limit(frame);
             return;
         };
-        self.limit = kept_limit(f.target(), kept_cap());
+        self.limit = crate::memory_saver::kept_mips_under(
+            kept_limit(f.target(), kept_cap()),
+            crate::memory_saver::commit(),
+        );
         self.trim_to_limit(frame);
         let going: u64 = self.going.iter().map(|g| g.2).sum();
         let asked = f.used.saturating_add(f.reserve()).saturating_sub(f.target());

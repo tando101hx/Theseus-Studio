@@ -4,6 +4,7 @@ import { registerHooks } from 'node:module'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
+import * as controls from '../src/controls.ts'
 import { launcherScript, statements } from './launcher-source.mjs'
 import {
   autoPadLayoutControl, dualsenseFields, friendlyDescriptions, launchFields, pathFields, percentageKeys, percentageSlider, segmentedTitleControls, sprintModeOptions,
@@ -70,7 +71,7 @@ test('each editable launcher, title, path and binding setting has exactly one se
     ...[...launchFields, ...pathFields, ...definitions].map(f => f.key),
     ...actions, ...Object.keys(bindingDefaults),
     'theme', 'palette', 'language', 'uiScale', 'version', 'experimental', 'keybinds', 'preset', 'driverProfile',
-    'rememberWindowState', 'desktopShortcut',
+    'rememberWindowState', 'desktopShortcut', 'aspectRatio',
   ])]
   const keys = sections.flatMap(s => s.keys)
   assert.equal(keys.length, new Set(keys).size)
@@ -124,9 +125,9 @@ test('both curve controls select Linear for missing and explicit linear values',
   }
 })
 
-test('percentage sliders round-trip all runtime choices, including irregular steps and 100% defaults', () => {
+test('percentage sliders round-trip runtime choices and respect custom defaults', () => {
   assert.deepEqual([...percentageKeys].sort(), [
-    'crowd_density', 'draw_scale', 'left_stick_sensitivity', 'panel_scale', 'right_stick_sensitivity', 'traffic_density',
+    'color_filter', 'crowd_density', 'draw_scale', 'left_stick_sensitivity', 'panel_scale', 'right_stick_sensitivity', 'traffic_density',
   ])
   for (const key of percentageKeys) {
     const name = title.split('key: "' + key + '"')[1].match(/choices: (\w+)/)[1]
@@ -144,11 +145,28 @@ test('percentage sliders round-trip all runtime choices, including irregular ste
       assert.equal(slider.isDefault, false)
       assert.equal(slider.max, choices.length - 1)
     }
-    const auto = percentageSlider(choices, 'default')
-    assert.equal(auto.text, '100%')
+    const fallback = key === 'color_filter' ? '0%' : undefined
+    const auto = percentageSlider(choices, 'default', fallback)
+    const defaultValue = fallback ?? '100%'
+    assert.equal(auto.text, defaultValue)
     assert.equal(auto.isDefault, true)
-    assert.equal(auto.index, choices.indexOf('100%'))
+    assert.equal(auto.index, choices.indexOf(defaultValue))
   }
+})
+
+test('Resolution fallback matches the native catalog and prefers the live definitions', () => {
+  const native = title.split('key: "resolution"')[1].split('when: When::')[0]
+  const sizes = [...native.matchAll(/c\("(\d+x\d+)"/g)].map(m => m[1])
+  assert.equal(sizes.length, 24)
+  assert.deepEqual(controls.resolutionChoices(new Map()), sizes)
+  const definitions = new Map([['resolution', { choices: ['1920x1080'] }]])
+  assert.deepEqual(controls.resolutionChoices(definitions), ['1920x1080'])
+  const groups = controls.resolutionGroups(sizes)
+  assert.deepEqual(groups.map(group => group.aspect), controls.aspectRatios)
+  assert.deepEqual(groups.map(group => group.sizes.length), [6, 7, 4, 2, 2, 3])
+  assert.equal(controls.aspectGroup(1366, 768), '16:9')
+  assert.equal(controls.aspectGroup(1920, 1920), undefined)
+  assert.equal(controls.aspectGroup(0, 0), undefined)
 })
 
 test('search combines translated and source hints, keys, raw settings, and safely highlighted punctuation', async () => {
@@ -692,6 +710,7 @@ test('sliders keep pointer capture during input and restore focus when dependent
     let current = initial
     const host = { contains: node => node === current, replaceChildren() { current = slider() } }
     const s = {
+      closeDropdown() {}, syncDropdowns() {}, dropdownTarget: field => field,
       tab: 'Settings', changedOnly: true, CSS: { escape: String }, HTMLElement: Object,
       document: { querySelector: () => current, activeElement: initial },
       el: id => id === current.id ? current : null, settingValue: () => 'default',

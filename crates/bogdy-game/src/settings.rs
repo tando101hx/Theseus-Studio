@@ -89,10 +89,14 @@ pub enum Target {
     CrowdDensity,
     /// Live road & parked vehicle traffic density multiplier (`bogdy_hle::population`).
     TrafficDensity,
+    /// Live reduction of the picture's yellow cast (`bogdy_gpu::color_filter`).
+    ColorFilter,
     /// F9 performance overlay size relative to the monitor's text scale.
     PanelScale,
     /// Live override of the launcher rain fix. Default follows BOGDY_RAIN_FIX.
     RainFix,
+    /// VarIableWeather 0.2.2 mod toggle (`mods/VarIableWeather.ini` `[weather] enabled`).
+    VariableWeather,
     /// When the performance advisor shows alerts or its limiter bar
     /// (`bogdy_gpu::overlay::advisor::Mode`): 0 off, 1 auto (problems only,
     /// default), 2 always.
@@ -259,7 +263,9 @@ impl Target {
             Target::Hdr => Some("off"),
             Target::HdrPaperWhite => Some("150"),
             Target::RainFix => Some("launcher"),
+            Target::VariableWeather => Some("on"),
             Target::PerfAlerts => Some("auto"),
+            Target::ColorFilter => Some("0%"),
             Target::StickCurve(_) => Some("linear"),
             Target::DrawScale
             | Target::CrowdDensity
@@ -304,8 +310,10 @@ impl Target {
             | Target::HdrPaperWhite
             | Target::CrowdDensity
             | Target::TrafficDensity
+            | Target::ColorFilter
             | Target::PanelScale
             | Target::RainFix
+            | Target::VariableWeather
             | Target::PerfAlerts
             | Target::StickSensitivity(_)
             | Target::StickCurve(_)
@@ -361,6 +369,51 @@ pub const TITLE_SIZES: [(u32, u32); 5] = [
 /// Whether the title lists `(width, height)` itself ([`TITLE_SIZES`]).
 pub fn title_lists(width: u32, height: u32) -> bool {
     TITLE_SIZES.contains(&(width, height))
+}
+
+/// Display families used to group output presets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Aspect {
+    R16_9,
+    R16_10,
+    R21_9,
+    R32_9,
+    R3_2,
+    R4_3,
+}
+
+impl Aspect {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::R16_9 => "16:9",
+            Self::R16_10 => "16:10",
+            Self::R21_9 => "21:9",
+            Self::R32_9 => "32:9",
+            Self::R3_2 => "3:2",
+            Self::R4_3 => "4:3",
+        }
+    }
+}
+
+/// Match within a factor of 1.03 in either direction. The bands do not
+/// overlap, including the common 64:27 through 12:5 ultrawide formats.
+pub fn aspect_group(w: u32, h: u32) -> Option<Aspect> {
+    if w == 0 || h == 0 {
+        return None;
+    }
+    [
+        (Aspect::R16_9, 16, 9),
+        (Aspect::R16_10, 16, 10),
+        (Aspect::R21_9, 21, 9),
+        (Aspect::R32_9, 32, 9),
+        (Aspect::R3_2, 3, 2),
+        (Aspect::R4_3, 4, 3),
+    ]
+    .into_iter()
+    .find_map(|(group, x, y)| {
+        let (a, b) = (u64::from(w) * y, u64::from(h) * x);
+        (a.max(b) * 100 <= a.min(b) * 103).then_some(group)
+    })
 }
 
 /// The largest the title's UI plane (its second set of back buffers) gets
@@ -579,6 +632,14 @@ const HDR_LEVELS: &[Choice] = numbers![
 /// Nits for the interface's white on an HDR10 output (BT.2408 puts it at 203).
 const HDR_PAPER_WHITES: &[Choice] = numbers![80, 100, 120, 150, 180, 203, 250, 300, 400, 500];
 
+const COLOR_FILTER_REDUCTION: &[Choice] = &[
+    c("0%", 0.0),
+    c("25%", 25.0),
+    c("50%", 50.0),
+    c("75%", 75.0),
+    c("100%", 100.0),
+];
+
 const fn field(at: usize, kind: Kind) -> Target {
     Target::Field { at, kind }
 }
@@ -615,21 +676,34 @@ pub const SETTINGS: &[Setting] = &[
         // becomes a listed one there, while the frame resets take the
         // setting as it is). rdev_init makes the window and the back
         // buffers at the config's size, once; nothing makes the back
-        // buffers again for a changed size. For unlisted sizes (16:10
-        // and 3440x1440), `apps/bogdy` starts `bogdy-ultrawide`'s any-resolution
+        // buffers again for a changed size. For unlisted sizes,
+        // `apps/bogdy` starts `bogdy-ultrawide`'s any-resolution
         // patches for them, which put the size in the list and give the
         // camera, the UI and the render pools its aspect.
         target: Target::OutputSize { width_at: 0x654, height_at: 0x658 },
         choices: &[
+            c("5120x2160", size(5120, 2160)),
+            c("5120x1440", size(5120, 1440)),
             c("3840x2400", size(3840, 2400)),
             c("3840x2160", size(3840, 2160)),
+            c("3840x1600", size(3840, 1600)),
+            c("3840x1080", size(3840, 1080)),
             c("3440x1440", size(3440, 1440)),
+            c("2880x1920", size(2880, 1920)),
+            c("2880x1800", size(2880, 1800)),
             c("2560x1600", size(2560, 1600)),
             c("2560x1440", size(2560, 1440)),
+            c("2560x1080", size(2560, 1080)),
+            c("2160x1440", size(2160, 1440)),
             c("1920x1200", size(1920, 1200)),
             c("1920x1080", size(1920, 1080)),
             c("1680x1050", size(1680, 1050)),
             c("1664x936", size(1664, 936)),
+            c("1600x1200", size(1600, 1200)),
+            c("1600x900", size(1600, 900)),
+            c("1440x1080", size(1440, 1080)),
+            c("1440x900", size(1440, 900)),
+            c("1280x960", size(1280, 960)),
             c("1280x800", size(1280, 800)),
             c("1280x720", size(1280, 720)),
         ],
@@ -886,6 +960,16 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("BOGDY_DEPTH_OF_FIELD"),
     },
     Setting {
+        key: "color_filter",
+        page: Page::Picture,
+        label: "Colour filter",
+        about: "Reduces the yellow cast in the picture. 0% leaves it unchanged; 100% gives the strongest correction.",
+        target: Target::ColorFilter,
+        choices: COLOR_FILTER_REDUCTION,
+        when: When::Now,
+        env: Some("BOGDY_COLOR_FILTER"),
+    },
+    Setting {
         key: "first_person",
         page: Page::Picture,
         label: "First-person view",
@@ -1079,6 +1163,16 @@ pub const SETTINGS: &[Setting] = &[
         env: None,
     },
     Setting {
+        key: "variable_weather",
+        page: Page::Picture,
+        label: "VarIableWeather 0.2.2",
+        about: "Dynamic weather and rain fix mod (VarIableWeather.ini). Synced with launcher.",
+        target: Target::VariableWeather,
+        choices: &[c("off", 0.0), c("on", 1.0)],
+        when: When::Start("VarIableWeather.dll reads VarIableWeather.ini once when it loads"),
+        env: None,
+    },
+    Setting {
         key: "rain_fix",
         page: Page::Picture,
         label: "Rain Fix override (F10)",
@@ -1253,7 +1347,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "weather_fix",
         page: Page::Picture,
         label: "Dynamic weather fix",
-        about: "Experimental. On: the weather changes over time and with the seasons again instead of staying stuck. Off (default): the game as it is.",
+        about: "Legacy built-in fix. Yields automatically while VarIableWeather 0.2.2 is on.",
         target: Target::Switch(Switch::WeatherFix),
         choices: &[c("off", 0.0), c("on", 1.0)],
         when: When::Start("the title's code is patched for it once, before it runs"),
@@ -1743,9 +1837,30 @@ mod tests {
     }
 
     #[test]
+    fn aspect_groups_include_common_display_variants() {
+        for (w, h, label) in [
+            (1366, 768, "16:9"),
+            (2880, 1800, "16:10"),
+            (2560, 1080, "21:9"),
+            (3440, 1440, "21:9"),
+            (3840, 1600, "21:9"),
+            (5120, 2160, "21:9"),
+            (5120, 1440, "32:9"),
+            (2160, 1440, "3:2"),
+            (1440, 1080, "4:3"),
+        ] {
+            assert_eq!(aspect_group(w, h).map(Aspect::as_str), Some(label));
+        }
+        for (w, h) in [(0, 0), (100, 0), (1920, 1920), (1920, 1080 * 2)] {
+            assert_eq!(aspect_group(w, h), None);
+        }
+    }
+
+    #[test]
     fn resolution_offers_listed_and_patched_sizes_in_descending_order() {
         let def = SETTINGS.iter().find(|s| s.key == "resolution").unwrap();
         let sizes: Vec<(u32, u32)> = def.choices.iter().map(|c| size_of(c.value)).collect();
+        assert_eq!(sizes.len(), 24);
         assert!(sizes.windows(2).all(|pair| pair[0] > pair[1]));
         for (w, h) in TITLE_SIZES {
             assert!(sizes.contains(&(w, h)), "{w}x{h}");
@@ -1757,7 +1872,7 @@ mod tests {
             assert_eq!(output_choice(&c.text.to_uppercase()), Some((w, h)));
             // Only offer unlisted sizes covered by the hosted patches.
             if !title_lists(w, h) {
-                assert!(w * 10 == h * 16 || (w, h) == (3440, 1440), "{w}x{h}");
+                assert!(aspect_group(w, h).is_some(), "{w}x{h}");
                 assert!((640..=7680).contains(&w) && (360..=4320).contains(&h));
             }
         }
@@ -1839,6 +1954,19 @@ mod tests {
             assert!(!def.target.in_block() && !def.at_launch() && !def.ini_only(), "{key}");
             assert!(def.label.len() < 32 && lines(def.about, 74) <= 2, "{key}");
         }
+    }
+
+    #[test]
+    fn color_filter_is_a_live_opt_in_picture_setting() {
+        let def = SETTINGS.iter().find(|s| s.key == "color_filter").unwrap();
+        assert_eq!(def.page, Page::Picture);
+        assert_eq!(def.target, Target::ColorFilter);
+        assert_eq!(def.when, When::Now);
+        assert_eq!(def.target.layer_default(), Some("0%"));
+        assert_eq!(def.choices, COLOR_FILTER_REDUCTION);
+        assert_eq!(def.env, Some("BOGDY_COLOR_FILTER"));
+        assert!(!def.target.in_block() && !def.at_launch() && !def.ini_only());
+        assert!(def.label.len() < 32 && lines(def.about, 74) <= 2);
     }
 
     #[test]

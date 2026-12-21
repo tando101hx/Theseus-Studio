@@ -3,11 +3,13 @@
 //! offsets or byte-pattern signatures).
 
 pub mod hooks;
+pub mod manifest;
 pub mod mips;
 pub mod prompts;
 pub mod settings;
 pub mod sgd5;
 pub mod subrender;
+pub mod variable_weather;
 
 /// A single machine-code patch within a known build image.
 #[derive(Debug, Clone, Copy)]
@@ -25,6 +27,8 @@ pub struct KnownBuild {
     pub label: &'static str,
     /// BLAKE3 of the original executable, hex.
     pub blake3: &'static str,
+    /// Title ID from the package manifest when the manifest itself is missing or lacks one.
+    pub title_id: u32,
     /// Checked offsets for the button prompt hook.
     pub key_prompts: prompts::HookOffsets,
     /// Spatial reflection and shadow denoisers replaced by DLSS Ray Reconstruction.
@@ -37,6 +41,7 @@ pub struct KnownBuild {
 pub const KNOWN_BUILDS: &[KnownBuild] = &[KnownBuild {
     label: "Series X 1.0.2.1",
     blake3: "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93",
+    title_id: 0x7952_987A,
     key_prompts: prompts::HookOffsets {
         movie_address_builder: prompts::PointerOffset(0x62f_3388),
         string_assign: prompts::CodeOffset(0xeb_ba60),

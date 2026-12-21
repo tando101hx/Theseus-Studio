@@ -1044,6 +1044,7 @@ fn sweep() {
     }
     crate::pipeline::save_lists_soon();
     crate::drivercache::start();
+    crate::memory_saver::look_commit();
     crate::shadow::let_go_idle();
     crate::rt::trim_live_tables();
     crate::poolheap::trim_layouts();
@@ -2540,6 +2541,11 @@ pub(crate) fn offline_host() -> Result<&'static Host, &'static str> {
 /// The host GPU, created on first use. Optional hooks can probe this.
 pub(crate) fn host() -> Option<&'static Host> {
     host_for(HostUse::Gameplay).ok()
+}
+
+/// The host GPU only if it has already been initialized.
+pub(crate) fn host_if_initialized() -> Option<&'static Host> {
+    HOST.get().and_then(|r| r.as_ref().ok())
 }
 
 fn parse_bg_mode(value: &str) -> Option<D3D12_BACKGROUND_PROCESSING_MODE> {
@@ -18074,6 +18080,9 @@ struct Presenter {
     height: u32,
     format: DXGI_FORMAT,
     copy: HostList,
+    ev_scene: Option<ID3D12Resource>,
+    ev_failed: bool,
+    filter: crate::color_filter::Filter,
     /// With presents sent ahead ([`late`]): a list for each
     /// present in the air, and the submission it last flew as (it is used
     /// again once that one has finished).
@@ -18853,6 +18862,9 @@ impl Host {
             };
             match resized {
                 Ok(()) => {
+                    p.ev_scene = None;
+                    p.ev_failed = false;
+                    p.filter.resize();
                     (p.width, p.height, p.format) = (width, height, format);
                     let was = SWAPCHAIN_SIZE.swap(
                         (u64::from(width) << 32) | u64::from(height),
@@ -18886,7 +18898,9 @@ impl Host {
         // Select one scene for generation, both warp paths, readbacks and direct
         // presentation. The title keeps its unmodified image and temporal history.
         let enhanced = crate::dlss::nr::present(self, shown, size, format);
-        let shown = enhanced.as_deref().unwrap_or(shown);
+        let corrected = p.filter.present(self, enhanced.as_deref().unwrap_or(shown), size, format);
+        let selected = corrected.or(enhanced);
+        let shown = selected.as_deref().unwrap_or(shown);
         let texture = &shown.texture;
         // Frame generation shows the frame itself, behind the frames it
         // generates before it, unless the frame is read back at once.
@@ -18938,7 +18952,7 @@ impl Host {
                 None => &p.copy,
             };
             copy.reset();
-            if let Some(scene) = enhanced.as_ref() {
+            if let Some(scene) = selected.as_ref() {
                 copy.hold(Box::new(scene.clone()));
             }
             copy.note_gpu_work();
@@ -18954,7 +18968,34 @@ impl Host {
                 list.ResourceBarrier(&[transition(&back, *state, next)]);
                 *state = next;
             };
-            to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
+            // XeFG must see the same exposed scene as the real frame, before UI.
+            // Keep the source untouched. Restore both resources even if the PSO fails.
+            let mut ev_source = None;
+            if xefg_ev_needed(xefg, crate::planes::exposure_active(), read_now, crate::framewarp::active())
+                && !p.ev_failed
+            {
+                if p.ev_scene.is_none() {
+                    p.ev_scene = new_ev_scene(&self.device, &back);
+                    p.ev_failed = p.ev_scene.is_none();
+                }
+                if let Some(scene) = p.ev_scene.as_ref() {
+                    let (enter, leave) = crate::barriers::bracket(shown, crate::barriers::ACCESS_SHADER_RESOURCE);
+                    crate::barriers::record_textures(list, &enter);
+                    list.ResourceBarrier(&[transition(scene, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET)]);
+                    let ok = crate::planes::record(self, list, scene, size, format, texture, format, crate::planes::Layer::Scene);
+                    list.ResourceBarrier(&[transition(scene, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+                    crate::barriers::record_textures(list, &leave);
+                    copy.hold(Box::new(scene.clone()));
+                    if ok {
+                        static LOG: std::sync::Once = std::sync::Once::new();
+                        LOG.call_once(|| tracing::info!(width, height, "NightFix EV: shared XeFG HUDless exposure active"));
+                        ev_source = Some(scene);
+                    } else {
+                        p.ev_failed = true;
+                        tracing::warn!("NightFix EV: pass unavailable, using original scene");
+                    }
+                }
+            }
             // Experimental native Frame Warp: runs strictly on the HUDless 3D
             // scene before `planes::record` and `overlay::record` composite the
             // HUD/UI unwarped on top.
@@ -18979,27 +19020,59 @@ impl Host {
             } else {
                 None
             };
-            let copy_src = sl_warped.as_ref().or(direct_warped.as_ref()).unwrap_or(texture);
-            let (mut read, mut unread) = crate::barriers::bracket(shown, crate::barriers::ACCESS_COPY_SOURCE);
+            let exposed = crate::planes::exposure_active()
+                && !read_now
+                && !xefg
+                && !crate::framewarp::active();
+            let exposed_draw = exposed && sl_warped.is_none() && direct_warped.is_none();
+            let copy_src = ev_source.or(sl_warped.as_ref()).or(direct_warped.as_ref()).unwrap_or(texture);
+            let reads = if exposed_draw {
+                crate::barriers::ACCESS_SHADER_RESOURCE
+            } else {
+                crate::barriers::ACCESS_COPY_SOURCE
+            };
+            let (mut read, mut unread) = if ev_source.is_some() {
+                (Vec::new(), Vec::new())
+            } else {
+                crate::barriers::bracket(shown, reads)
+            };
             for plane in &over {
                 let (there, from) = crate::barriers::bracket(plane.0, crate::barriers::ACCESS_SHADER_RESOURCE);
                 read.extend(there);
                 unread.extend(from);
             }
             crate::barriers::record_textures(list, &read);
-            list.CopyResource(&back, copy_src);
+            if exposed_draw {
+                to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                let ok = crate::planes::record(self, list, &back, size, format, texture, format, crate::planes::Layer::Scene);
+                if !ok {
+                    // Cold fallback: restore `shown` to COPY_SOURCE before copying.
+                    let (back_to_copy, from_copy) = crate::barriers::bracket(shown, crate::barriers::ACCESS_COPY_SOURCE);
+                    let (_, leave_srv) = crate::barriers::bracket(shown, crate::barriers::ACCESS_SHADER_RESOURCE);
+                    crate::barriers::record_textures(list, &leave_srv);
+                    crate::barriers::record_textures(list, &back_to_copy);
+                    to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
+                    list.CopyResource(&back, copy_src);
+                    crate::barriers::record_textures(list, &from_copy);
+                }
+            } else {
+                to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
+                list.CopyResource(&back, copy_src);
+            }
             if let Some(ref w) = sl_warped {
                 copy.hold(Box::new(w.clone()));
             }
             if xefg {
-                if let Some(inputs) = crate::xefg::tag(list, texture, D3D12_RESOURCE_STATE_COPY_SOURCE, [width, height]) {
+                if let Some(inputs) = crate::xefg::tag(list, ev_source.unwrap_or(texture), D3D12_RESOURCE_STATE_COPY_SOURCE, [width, height]) {
                     copy.hold(Box::new(inputs));
                 }
             }
             if drawn {
-                to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                if state != D3D12_RESOURCE_STATE_RENDER_TARGET {
+                    to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                }
                 for plane in &over {
-                    crate::planes::record(self, list, &back, size, format, &plane.0.texture, plane.1, true);
+                    crate::planes::record(self, list, &back, size, format, &plane.0.texture, plane.1, crate::planes::Layer::Overlay);
                 }
             }
 
@@ -19243,12 +19316,49 @@ impl Host {
                 height,
                 format,
                 copy,
+                ev_scene: None,
+                ev_failed: false,
+                filter: crate::color_filter::Filter::default(),
                 ahead: Vec::new(),
                 hwnd,
                 meter: Meter::new(),
             })
         }
     }
+}
+
+fn xefg_ev_needed(xefg: bool, active: bool, capture: bool, warp: bool) -> bool {
+    xefg && active && !capture && !warp
+}
+
+#[test]
+fn xefg_ev_only_changes_nonzero_fg_presents() {
+    assert!(xefg_ev_needed(true, true, false, false));
+    assert!(!xefg_ev_needed(true, false, false, false));
+    assert!(!xefg_ev_needed(false, true, false, false));
+    assert!(!xefg_ev_needed(true, true, true, false));
+    assert!(!xefg_ev_needed(true, true, false, true));
+}
+
+fn new_ev_scene(device: &ID3D12Device, back: &ID3D12Resource) -> Option<ID3D12Resource> {
+    let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
+    // SAFETY: the current swap-chain buffer is live throughout the call.
+    let mut desc = unsafe { back.GetDesc() };
+    desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+    desc.Alignment = 0;
+    let mut image: Option<ID3D12Resource> = None;
+    // SAFETY: plain committed texture, matching the present buffer's shape and format.
+    if let Err(e) = unsafe {
+        device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_SOURCE, None, &mut image)
+    } {
+        tracing::warn!(error = %e, "NightFix EV: surface unavailable, using original scene");
+        return None;
+    }
+    if let Some(tex) = &image {
+        crate::hostmem::committed(crate::hostmem::Pool::FrameGen, &heap, tex);
+    }
+    image
 }
 
 /// A visible top-level window of this process: the one the title made, if
@@ -19651,6 +19761,29 @@ impl Host {
             [m.Budget, m.CurrentUsage, m.AvailableForReservation, m.CurrentReservation]
         };
         Some([all(&own), all(&shared)])
+    }
+
+    /// Asks the system to keep `bytes` of the card's own memory for this process
+    /// (`IDXGIAdapter3::SetVideoMemoryReservation`; `crate::cardmem::reserve_look`).
+    /// 0 gives it back.
+    pub(crate) fn reserve_video_memory(&self, bytes: u64) -> windows::core::Result<()> {
+        let Some(adapter) = self.adapter.as_ref() else {
+            return Err(windows::Win32::Foundation::E_NOINTERFACE.into());
+        };
+        // SAFETY: live adapter, node 0, local memory segment group.
+        unsafe { adapter.SetVideoMemoryReservation(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, bytes) }
+    }
+
+    /// Whether the adapter shares system memory (integrated/UMA), if known.
+    pub(crate) fn uma(&self) -> Option<bool> {
+        let mut arch = D3D12_FEATURE_DATA_ARCHITECTURE1::default();
+        // SAFETY: plain feature query into our local structure.
+        unsafe {
+            self.device
+                .CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE1, (&raw mut arch).cast(), size_of_val(&arch) as u32)
+                .ok()?;
+        }
+        Some(arch.UMA.as_bool())
     }
 
     /// Logs [`Self::video_memory_groups`], with `when` it is said.

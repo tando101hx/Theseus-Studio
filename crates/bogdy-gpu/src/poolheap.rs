@@ -897,7 +897,7 @@ fn try_layout(
         }
         total
     };
-    let mut isolated = 0usize;
+    let mut tiled_conflicts = Vec::new();
     for i in 0..ones.len() {
         for j in (i + 1)..ones.len() {
             if !shares[i][j] {
@@ -913,19 +913,20 @@ fn try_layout(
             if !conflict {
                 continue;
             }
-            shares[i][j] = false;
-            shares[j][i] = false;
             if tiled {
-                // Detach the smaller partner from the shared page indices.
-                // Later comparisons use spans, so we can clear its pages once here.
-                let smaller = if a.size <= b.size { i } else { j };
-                if !pages_of[smaller].is_empty() {
-                    pages_of[smaller].clear();
-                    isolated += 1;
-                }
+                tiled_conflicts.push((i, j));
+            } else {
+                shares[i][j] = false;
+                shares[j][i] = false;
             }
         }
     }
+    let isolated = if tiled && !tiled_conflicts.is_empty() {
+        let sizes: Vec<u64> = ones.iter().map(|o| o.size).collect();
+        isolate_tiled_conflicts(&sizes, &mut tiled_conflicts, &mut pages_of, &mut shares)
+    } else {
+        0
+    };
     if isolated != 0 {
         tracing::info!(isolated, "alias pool: separated partially overlapping HDR textures in the tiled heap");
     }
@@ -1594,6 +1595,33 @@ fn incompatible_tiled_2d_pair(
             )
     };
     is_hdr_float_rw(a) && is_hdr_float_rw(b) && (bytes_a != bytes_b || common() < bytes_a)
+}
+
+/// Resolves incompatible tiled HDR pairs by detaching the smaller partner
+/// from shared guest pages in descending order of the smaller member's size (#4803).
+fn isolate_tiled_conflicts(
+    sizes: &[u64],
+    conflicts: &mut [(usize, usize)],
+    pages_of: &mut [Vec<[usize; 2]>],
+    shares: &mut [Vec<bool>],
+) -> usize {
+    conflicts.sort_by_key(|&(i, j)| (std::cmp::Reverse(sizes[i].min(sizes[j])), i, j));
+    let mut isolated = 0usize;
+    for &(i, j) in conflicts.iter() {
+        if pages_of[i].is_empty() || pages_of[j].is_empty() {
+            shares[i][j] = false;
+            shares[j][i] = false;
+            continue;
+        }
+        let smaller = if sizes[i] <= sizes[j] { i } else { j };
+        pages_of[smaller].clear();
+        for k in 0..shares.len() {
+            shares[smaller][k] = false;
+            shares[k][smaller] = false;
+        }
+        isolated += 1;
+    }
+    isolated
 }
 
 /// Maximum host byte overlap allowed between two alias-pool members that share `common`

@@ -101,6 +101,10 @@ pub const MODULE: u32 =
 /// Every pass.
 pub const ALL: u32 = MODULE | FIRST;
 
+/// The asphalt road's material pixel program, by its own hash
+/// ([`Module::road_normal_gradients`]).
+const ROAD_MATERIAL: u64 = 0xd4f7_cbbb_f181_e452;
+
 /// `BOGDY_ABI_WIDE_LOADS` (default on; `0`, `off` or `false` turns it off):
 /// raw buffer reads are widened across what cannot change a buffer (texture
 /// and output stores, stores to the code's own memory) and over a hole of
@@ -2322,6 +2326,113 @@ impl Module {
             // declaration is invalid even when instruction DCE is disabled.
             self.drop_unused_functions();
         }
+        // After every pass that moves or merges a value, so that the
+        // gradients stay at the join they are made in.
+        if crate::emit::by_hash::current_hash() == ROAD_MATERIAL {
+            self.road_normal_gradients();
+        }
+    }
+
+    /// The road material ([`ROAD_MATERIAL`]) reads the normals of its four
+    /// layers each in a branch of its own, all at one of the same two
+    /// parallax-corrected coordinate pairs. Neighbouring pixels can leave
+    /// out different layers, so the implicit gradient of such a read can
+    /// take a pixel that never made the coordinates: a steep normal on a
+    /// single pixel, which flashes dark under headlights.
+    ///
+    /// The gradients of both pairs are made where the pairs join, above
+    /// every branch, and each read takes those of the pair it selects. The
+    /// reads stay in their branches: no more of them, the same views, and
+    /// the same level clamp and sampler bias.
+    ///
+    /// Nothing changes unless all four reads have this shape. Adapted from
+    /// @rison1337's VODKA #1566.
+    fn road_normal_gradients(&mut self) -> bool {
+        let Some(&sample) = self.func_ids.get("dx.op.sample.f32") else {
+            return false;
+        };
+        let reached = self.reached();
+        let blocks = || self.blocks.iter().enumerate().filter(|(b, _)| reached[*b]);
+        let mut joins = HashMap::new();
+        let mut channels = HashMap::<u32, u32>::new();
+        for (block, b) in blocks() {
+            joins.extend(b.phis.iter().map(|&id| (V::Inst(id), block)));
+            for &id in &b.body {
+                if let Op::Extract(V::Inst(read), channel) = self.insts[id as usize].op {
+                    *channels.entry(read).or_default() |= 1 << channel;
+                }
+            }
+        }
+
+        // The normals are the only reads of two channels (dmask 3) at a
+        // selected pair. Register and block numbers differ between hosts.
+        let mut sites = Vec::new();
+        for (block, b) in blocks() {
+            for (at, &id) in b.body.iter().enumerate() {
+                let Op::Call(f, args) = &self.insts[id as usize].op else {
+                    continue;
+                };
+                if *f != sample || args.len() != 11 || channels.get(&id) != Some(&3) {
+                    continue;
+                }
+                let (Some(&Op::Select(cond, u, s)), Some(&Op::Select(other, v, t))) =
+                    (self.op_of(args[3]), self.op_of(args[4]))
+                else {
+                    continue;
+                };
+                let uv = [u, v, s, t];
+                let Some(&join) = joins.get(&u) else {
+                    continue;
+                };
+                if cond == other && uv.iter().all(|x| joins.get(x) == Some(&join)) {
+                    sites.push((block, at, id, cond, join, uv));
+                }
+            }
+        }
+        let &[(.., join, uv), _, _, _] = sites.as_slice() else {
+            return false;
+        };
+        let tree = self.dominator_tree();
+        if !sites.iter().all(|&(block, .., j, pairs)| {
+            j == join && pairs == uv && block != join && Self::dominates(&tree.idom, join, block)
+        }) {
+            return false;
+        }
+
+        // At the end of the join's body: below its phis, above its branch.
+        let float = self.float();
+        let gradients = [85, 86].map(|fine| {
+            uv.map(|x| self.emit_dx_op(join, "unary.f32", Attr::ReadNone, float, fine, &[x]))
+        });
+        let undef = self.undef(float);
+        // From the last read of a block to its first: `at` stays right.
+        for &(block, at, id, cond, ..) in sites.iter().rev() {
+            let rest = self.blocks[block].body.split_off(at);
+            let axes = gradients.map(|[u, v, s, t]| {
+                let x = self.select(block, cond, u, s);
+                [x, self.select(block, cond, v, t), undef]
+            });
+            let Op::Call(_, args) = &self.insts[id as usize].op else {
+                unreachable!()
+            };
+            // The same arguments, with the gradients before the level clamp.
+            let mut args = args[1..].to_vec();
+            args.splice(9..9, axes.into_iter().flatten());
+            let ret = self.insts[id as usize].ty;
+            let V::Inst(read) =
+                self.emit_dx_op(block, "sampleGrad.f32", Attr::ReadOnly, ret, 63, &args)
+            else {
+                unreachable!()
+            };
+            // The read keeps its number: what extracts from it stands.
+            self.blocks[block].body.pop();
+            self.insts[id as usize].op = self.insts[read as usize].op.clone();
+            self.blocks[block].body.extend(rest);
+        }
+        // The validator refuses a declaration nothing calls, should these
+        // have been the program's only implicit reads.
+        self.drop_unused_functions();
+        true
     }
 
     fn finish_control_flow(&mut self, passes: u32, branches: AmdBranches) {

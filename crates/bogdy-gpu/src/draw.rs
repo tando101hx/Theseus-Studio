@@ -8715,6 +8715,9 @@ impl State {
             // SAFETY: an open list with everything set.
             _ => unsafe { list.list.Dispatch(x, y, z) },
         }
+        if let Some(wait) = p.stages.first().and_then(|s| crate::barriers::after_compute(&s.shader.hash)) {
+            crate::barriers::wait(list, wait);
+        }
         #[cfg(feature = "diagnostics")]
         crate::passrec::after(list, recorded);
         #[cfg(feature = "diagnostics")]
@@ -13598,6 +13601,13 @@ impl State {
         }
         let parts = based
             .filter(|_| exempt.is_none() && has_host_signature(DISPATCH, crate::indirect::PART_BYTES as u32));
+        // Ahead of the refresh, any rectangle expansion and the fetch (#4360).
+        if needs_window_mask_wait(
+            p.stages.iter().map(|s| (s.shader.stage, s.shader.hash.as_str())),
+            window_fence_enabled,
+        ) {
+            crate::barriers::wait(list, crate::barriers::Wait::WindowMask);
+        }
         let (clamped, at, exec_kind, exec_stride) = {
             args.refresh(list, arguments, len, Ask::sized(Who::Indirect, len));
             if let Some((s, at)) = &counter {
@@ -13799,6 +13809,11 @@ impl State {
                 )
             }
         }
+        if kind == DISPATCH
+            && let Some(wait) = p.stages.first().and_then(|s| crate::barriers::after_compute(&s.shader.hash))
+        {
+            crate::barriers::wait(list, wait);
+        }
         #[cfg(feature = "diagnostics")]
         crate::passrec::after(list, recorded);
         #[cfg(feature = "diagnostics")]
@@ -13812,6 +13827,33 @@ impl State {
         }
         true
     }
+}
+
+/// `PS_DistantWindowEmissivesDeferred`: its indirect draws read arguments
+/// and instances the distant window culling dispatch wrote (#3340, #4360).
+const WINDOW_MASK_PIXEL: &str = "a09dcf112c9345a7";
+
+#[inline]
+fn needs_window_mask_wait<'a>(
+    mut stages: impl Iterator<Item = (&'a str, &'a str)>,
+    enabled: impl FnOnce() -> bool,
+) -> bool {
+    stages.any(|(stage, hash)| stage == "pixel" && hash == WINDOW_MASK_PIXEL) && enabled()
+}
+
+fn window_fence_setting(value: Option<&str>) -> bool {
+    value.map(str::trim) != Some("0")
+}
+
+/// `BOGDY_WINDOW_FENCE=0` leaves the distant windows to the title's barriers.
+#[cold]
+fn window_fence_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = window_fence_setting(std::env::var("BOGDY_WINDOW_FENCE").ok().as_deref());
+        tracing::info!(on, "distant windows: barrier before their indirect draws (BOGDY_WINDOW_FENCE)");
+        on
+    })
 }
 
 /// Only pipelines with a group-base constant can recover the excess X

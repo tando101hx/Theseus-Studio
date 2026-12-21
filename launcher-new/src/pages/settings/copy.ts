@@ -97,6 +97,10 @@ export const settingCopy: Record<string, SettingCopy> = {
     description: 'Blurs whatever is outside the camera’s focus, mostly in cutscenes.',
     impact: { GPU: 1 },
   },
+  color_filter: {
+    label: 'Colour filter',
+    description: 'Reduces the yellow cast in the picture. 0% leaves it unchanged; 100% gives the strongest correction.',
+  },
   vignette: { label: 'Vignette', description: 'Darkens the corners of the screen.' },
   aim_vignette: {
     label: 'Aim and speed vignette',
@@ -118,10 +122,11 @@ export const settingCopy: Record<string, SettingCopy> = {
     description: 'Lower values raise the frame rate, with softer lighting detail.',
   },
   display_mode: { label: 'Display mode', description: 'Alt+Enter switches between them in game.' },
+  aspectRatio: { label: 'Aspect ratio' },
   resolution: { label: 'Resolution', impact: { GPU: 3, VRAM: 2 } },
   ultrawide: {
-    label: 'Ultrawide',
-    description: 'Fills 21:9 and wider displays instead of adding black bars.',
+    label: 'Ultrawide options (uw-options.ini)',
+    description: 'Native display size with FOV/HUD options from uw-options.ini. Applies with Resolution set to Auto.',
   },
   vsync: {
     label: 'VSync',
@@ -282,9 +287,9 @@ export const settingCopy: Record<string, SettingCopy> = {
   },
   first_person_fov: { label: 'First-person field of view' },
   weatherFix: {
-    label: 'Dynamic weather fix',
-    description: 'Turn on if the weather stops changing.',
-    tag: 'Beta',
+    label: 'Weather & rain fix (VarIableWeather 0.2.2)',
+    description: 'Uses VarIableWeather 0.2.2 (includes rain fix) and syncs with the F10 menu. The legacy built-in weather fix stays in Advanced.',
+    tag: 'Synced',
   },
   rain_fix: {
     label: 'Rain fix override (F10)',

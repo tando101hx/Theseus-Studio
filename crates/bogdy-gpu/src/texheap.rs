@@ -97,8 +97,8 @@ fn allocator_flags() -> u32 {
 // retain an empty block and compaction normally waits for three top blocks of slack.
 // The choice lasts for the run. Allow for a 10-12 GiB launch budget falling
 // below 10 GiB while streaming (#871), even with ample room at startup.
-// On AMD RDNA (RX 6000/7000/9000), cap auto block size at 64 MiB so uncompacted
-// pools do not strand up to 384 MiB across 128 MiB blocks.
+// On AMD RDNA (RX 6000/7000/9000), use 32 MiB blocks on <=16 GiB budgets or
+// when startup headroom is under 6 GiB to cut stranded pool slack.
 const BLOCK: u64 = 64 << 20;
 const BLOCK_COMPACT: u64 = 32 << 20;
 const BLOCK_STREAMING: u64 = 128 << 20;
@@ -111,7 +111,11 @@ fn select_block_size(override_mb: Option<&str>, figures: Option<crate::cardmem::
         return mb << 20;
     }
     match crate::cardmem::pressure_figures(figures) {
-        Some(f) if f.budget < 10 << 30 || f.target().saturating_sub(f.used) < 4 << 30 => {
+        Some(f)
+            if f.budget < 10 << 30
+                || f.target().saturating_sub(f.used) < 4 << 30
+                || (amd && (f.budget <= 16 << 30 || f.target().saturating_sub(f.used) < 6 << 30)) =>
+        {
             BLOCK_COMPACT
         }
         Some(f) if f.budget > 12 << 30 && !amd => BLOCK_STREAMING,
@@ -538,20 +542,22 @@ mod tests {
         assert_eq!(select_block_size(None, card(0, GIB), false), BLOCK);
         assert_eq!(select_block_size(Some("32"), card(0, GIB), false), BLOCK_COMPACT);
         assert_eq!(select_block_size(None, card(14 * GIB, GIB), false), BLOCK_STREAMING);
-        assert_eq!(select_block_size(None, card(14 * GIB, GIB), true), BLOCK);
+        assert_eq!(select_block_size(None, card(14 * GIB, GIB), true), BLOCK_COMPACT);
         assert_eq!(select_block_size(None, card(7 * GIB, GIB), false), BLOCK_COMPACT);
         assert_eq!(select_block_size(None, card(7 * GIB, GIB), true), BLOCK_COMPACT);
         assert_eq!(select_block_size(None, card(10 * GIB - 1, 0), false), BLOCK_COMPACT);
         assert_eq!(select_block_size(None, card(10 * GIB, 0), false), BLOCK);
         assert_eq!(select_block_size(None, card(12 * GIB, 0), false), BLOCK);
         assert_eq!(select_block_size(None, card(12 * GIB + 1, 0), false), BLOCK_STREAMING);
-        assert_eq!(select_block_size(None, card(12 * GIB + 1, 0), true), BLOCK);
+        assert_eq!(select_block_size(None, card(12 * GIB + 1, 0), true), BLOCK_COMPACT);
+        assert_eq!(select_block_size(None, card(24 * GIB, 0), true), BLOCK);
         for (budget, amd, expected) in [
             (11 * GIB, false, BLOCK),
             (16 * GIB, false, BLOCK_STREAMING),
-            (16 * GIB, true, BLOCK),
+            (16 * GIB, true, BLOCK_COMPACT),
+            (24 * GIB, true, BLOCK),
         ] {
-            let used = card(budget, 0).unwrap().target() - 4 * GIB;
+            let used = card(budget, 0).unwrap().target() - (if amd { 6 } else { 4 }) * GIB;
             assert_eq!(select_block_size(None, card(budget, used), amd), expected);
             assert_eq!(select_block_size(None, card(budget, used + 1), amd), BLOCK_COMPACT);
             assert_eq!(select_block_size(None, card(budget, budget + 1), amd), BLOCK_COMPACT);
@@ -584,6 +590,6 @@ mod tests {
         assert_eq!(select_block_size(Some("auto"), None, false), BLOCK);
         assert_eq!(select_block_size(Some("7"), small, false), BLOCK_COMPACT);
         assert_eq!(select_block_size(Some("257"), roomy, false), BLOCK_STREAMING);
-        assert_eq!(select_block_size(Some("257"), roomy, true), BLOCK);
+        assert_eq!(select_block_size(Some("257"), roomy, true), BLOCK_COMPACT);
     }
 }

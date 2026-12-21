@@ -1,6 +1,7 @@
-//! Adapted from ka1qux/clancy-bogdy d2050385 (CLANCY_HEAP_NONUNIFORM).
-//! The workaround is program-specific. Forcing every dynamic index can
-//! crash the driver on other generations of Radeon hardware.
+//! Adapted from ka1qux/clancy-bogdy d2050385 (CLANCY_HEAP_NONUNIFORM) and
+//! restored from Jaxe 2026.12.18.7 (applies decal program 3e28ebd6128bd351 on
+//! every AMD generation). Forcing every dynamic index can crash the driver, so
+//! the default list remains limited to this single decal program.
 
 use super::super::{bitcode::V, by_hash, lower};
 use std::sync::OnceLock;
@@ -44,9 +45,9 @@ impl Policy {
         }
     }
 
-    fn applies(&self, hash: u64, amd: bool, rdna2: bool) -> bool {
+    fn applies(&self, hash: u64, amd: bool, _rdna2: bool) -> bool {
         hash != 0
-            && ((self.include_default && hash == RDNA2_PROGRAM && amd && rdna2)
+            && ((self.include_default && hash == RDNA2_PROGRAM && amd)
                 || self.hashes.contains(&hash))
     }
 }
@@ -80,13 +81,14 @@ mod tests {
     }
 
     #[test]
-    fn defaults_are_specific_to_one_program_and_generation() {
+    fn defaults_are_specific_to_one_program_on_amd() {
         for value in ["", " Default ", "all", "3e28ebd6", "invalid"] {
             let policy = Policy::parse(value);
             assert!(policy.applies(RDNA2_PROGRAM, true, true));
+            assert!(policy.applies(RDNA2_PROGRAM, true, false));
             assert!(!policy.applies(OTHER, true, true));
-            assert!(!policy.applies(RDNA2_PROGRAM, true, false));
             assert!(!policy.applies(RDNA2_PROGRAM, false, true));
+            assert!(!policy.applies(RDNA2_PROGRAM, false, false));
         }
     }
 

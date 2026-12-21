@@ -43,7 +43,11 @@ fn main() {
         // Theseus 2.0: GNU/LLVM-MinGW builds need their no_mangle symbols in the PE
         // export table too: D3D12SDKVersion/D3D12SDKPath for the D3D12 Agility loader
         // and the two Bogdy Menu handshake functions for ViceHook.
-        println!("cargo:rustc-link-arg-bins=-Wl,--export-all-symbols");
+        // Skip --export-all-symbols on debug test binaries (128k > PE 65535 limit).
+        let profile = std::env::var("PROFILE").unwrap_or_default();
+        if profile != "debug" {
+            println!("cargo:rustc-link-arg-bins=-Wl,--export-all-symbols");
+        }
     }
     replacements();
     build_id();

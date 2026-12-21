@@ -156,7 +156,7 @@ pub(crate) fn check_shader_replace(config: &Config, root: &Path) -> Check {
             Status::Warn,
             format!(
                 "Incomplete bundled shader pack ({missing} missing) in {}. This is the shader-replace folder next to the selected Theseus-Engine.exe: \
-                 restore it from the matching THESEUS release, or select the Theseus-Engine.exe of the new release in Settings → Launcher → Folders → THESEUS core. Missing files: {names}",
+                 files were not restored automatically. Restore it from the matching THESEUS release, or select the Theseus-Engine.exe of the new release in Settings → Launcher → Folders → THESEUS core. Missing files: {names}.",
                 dir.display()
             ),
         );

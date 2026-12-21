@@ -1392,6 +1392,13 @@ pub(crate) enum Wait {
     StructureCopyBefore,
     /// After a copy of a ray-tracing structure.
     StructureCopyAfter,
+    /// After `CS_DistanceWindowEmissivesCulling` (`WINDOW_CULL_HASH`) writes
+    /// the distant windows' visibility list and draw arguments.
+    WindowVisibility,
+    /// Before an indirect draw of the distant windows' emissive mask
+    /// (`PS_DistantWindowEmissivesDeferred`, `BOGDY_WINDOW_FENCE`): its
+    /// culling dispatch wrote both the arguments and what the shaders read.
+    WindowMask,
     /// Before the byte dump's copies (`BOGDY_DUMP_DRAW_BYTES`).
     #[cfg(feature = "diagnostics")]
     Dump,
@@ -1432,6 +1439,14 @@ impl Wait {
                 sync: [SYNC_COPY_RTAS | SYNC_BUILD_RTAS, SYNC_ALL],
                 access: [ACCESS_RTAS_WRITE, ACCESS_COMMON],
             },
+            Wait::WindowVisibility => Global {
+                sync: [SYNC_COMPUTE_SHADING, SYNC_ALL],
+                access: [ACCESS_UNORDERED_ACCESS, ACCESS_COMMON],
+            },
+            Wait::WindowMask => Global {
+                sync: [SYNC_COMPUTE_SHADING, SYNC_EXECUTE_INDIRECT | SYNC_ALL_SHADING],
+                access: [ACCESS_UNORDERED_ACCESS, ACCESS_INDIRECT_ARGUMENT | ACCESS_SHADER_RESOURCE],
+            },
             #[cfg(feature = "diagnostics")]
             Wait::Dump => Global { sync: [SYNC_ALL, SYNC_COPY], access: [ACCESS_COMMON, ACCESS_COMMON] },
         }
@@ -1445,6 +1460,8 @@ impl Wait {
             Wait::CopyAfter => "after a copy on the card",
             Wait::StructureCopyBefore => "before a copy of a ray-tracing structure",
             Wait::StructureCopyAfter => "after a copy of a ray-tracing structure",
+            Wait::WindowVisibility => "after the distant windows' culling",
+            Wait::WindowMask => "before a distant window draw",
             Wait::Dump => "before the dump's copies of the draw above",
         }
     }
@@ -1457,9 +1474,43 @@ impl Wait {
             Wait::CopyAfter => stats::SITE_COPY_AFTER,
             Wait::StructureCopyBefore => stats::SITE_STRUCTURE_COPY_BEFORE,
             Wait::StructureCopyAfter => stats::SITE_STRUCTURE_COPY_AFTER,
+            Wait::WindowVisibility => stats::SITE_WINDOW_VISIBILITY,
+            Wait::WindowMask => stats::SITE_WINDOW_MASK,
             Wait::Dump => stats::SITE_DUMP,
         }
     }
+}
+
+/// `CS_DistanceWindowEmissivesCulling`: culls the distant windows' emissive
+/// cards on the GPU, writing the visibility list and the draw arguments the
+/// draws after it read.
+pub(crate) const WINDOW_CULL_HASH: &str = "a1f6cdf8874960a9";
+
+/// Whether a global barrier follows each dispatch of the distant windows'
+/// culling ([`Wait::WindowVisibility`]): `BOGDY_WINDOW_CULL_BARRIER`, on
+/// unless set to `0`/`off`. Without it, later draws can read the visibility
+/// list and draw arguments before the compute dispatch finishes writing them
+/// (building/window flicker at night and stale emissives).
+fn window_cull_barrier_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::enabled_by_default("BOGDY_WINDOW_CULL_BARRIER");
+        tracing::info!(
+            on,
+            "a global barrier after the distant windows' culling dispatch (BOGDY_WINDOW_CULL_BARRIER)"
+        );
+        on
+    })
+}
+
+/// The wait of the layer's own that follows a dispatch, direct or indirect,
+/// of the compute program `hash`, if any.
+pub(crate) fn after_compute(hash: &str) -> Option<Wait> {
+    after_compute_for(hash, window_cull_barrier_on)
+}
+
+fn after_compute_for(hash: &str, on: impl FnOnce() -> bool) -> Option<Wait> {
+    (hash == WINDOW_CULL_HASH && on()).then_some(Wait::WindowVisibility)
 }
 
 /// Records the wait after an indirect-argument clamp on `list`'s scratch
@@ -2600,7 +2651,9 @@ pub(crate) mod stats {
     pub(crate) const TWINS_NOT: usize = 33;
     pub(crate) const SITE_STRUCTURE_COPY_BEFORE: usize = 34;
     pub(crate) const SITE_STRUCTURE_COPY_AFTER: usize = 35;
-    const COUNTERS: usize = 36;
+    pub(crate) const SITE_WINDOW_VISIBILITY: usize = 36;
+    pub(crate) const SITE_WINDOW_MASK: usize = 37;
+    const COUNTERS: usize = 38;
 
     static COUNT: [AtomicU64; COUNTERS] = [const { AtomicU64::new(0) }; COUNTERS];
     /// All entries by their four values, and buffer entries by object.
@@ -2779,15 +2832,17 @@ pub(crate) mod stats {
         tracing::debug!(
             "  host barrier calls per frame by site: {:.1} for the title's groups, {:.1} before, {:.1} between and \
              {:.1} after copies on the card, {:.1} before and {:.1} after copies of ray-tracing structures, {:.1} \
-             before the dump's copies, {:.1} for pipeline syncs, {:.1} after a clamp; {:.1} of these between \
-             two draws of one target set in a host list (an upper bound on the render passes they end); pipeline \
-             syncs seen: {:.1} 0x420, {:.1} 0x418",
+             after distant window culling, {:.1} before distant window draws, {:.1} before the dump's copies, {:.1} for pipeline syncs, {:.1} after a clamp; \
+             {:.1} of these between two draws of one target set in a host list (an upper bound on the render passes \
+             they end); pipeline syncs seen: {:.1} 0x420, {:.1} 0x418",
             c[SITE_TITLE],
             c[SITE_COPY_BEFORE],
             c[SITE_COPY_BETWEEN],
             c[SITE_COPY_AFTER],
             c[SITE_STRUCTURE_COPY_BEFORE],
             c[SITE_STRUCTURE_COPY_AFTER],
+            c[SITE_WINDOW_VISIBILITY],
+            c[SITE_WINDOW_MASK],
             c[SITE_DUMP],
             c[SITE_SYNC],
             c[SITE_CLAMP_AFTER],
@@ -2801,6 +2856,28 @@ pub(crate) mod stats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_mask_wait_covers_the_argument_fetch_and_shader_reads() {
+        use windows::Win32::Graphics::Direct3D12::*;
+        let g = Wait::WindowMask.global();
+        assert!(g.orders_indirect());
+        assert!(g.global_takes());
+        let indirect_and_shaders = D3D12_BARRIER_SYNC_EXECUTE_INDIRECT.0 | D3D12_BARRIER_SYNC_ALL_SHADING.0;
+        assert_eq!(g.sync, [D3D12_BARRIER_SYNC_COMPUTE_SHADING.0 as u32, indirect_and_shaders as u32]);
+        let reads = D3D12_BARRIER_ACCESS_INDIRECT_ARGUMENT.0 | D3D12_BARRIER_ACCESS_SHADER_RESOURCE.0;
+        assert_eq!(g.access, [D3D12_BARRIER_ACCESS_UNORDERED_ACCESS.0 as u32, reads as u32]);
+    }
+
+    #[test]
+    fn distant_window_cull_emits_global_barrier_when_enabled() {
+        assert!(after_compute_for(WINDOW_CULL_HASH, || true) == Some(Wait::WindowVisibility));
+        assert!(after_compute_for(WINDOW_CULL_HASH, || false).is_none());
+        assert!(after_compute_for("0000000000000000", || panic!("must not read switch")).is_none());
+        let g = Wait::WindowVisibility.global();
+        assert_eq!(g.sync, [SYNC_COMPUTE_SHADING, SYNC_ALL]);
+        assert_eq!(g.access, [ACCESS_UNORDERED_ACCESS, ACCESS_COMMON]);
+    }
 
     fn transition(mip: u32, slice: u32) -> Texture {
         Texture {

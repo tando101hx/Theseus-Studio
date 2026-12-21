@@ -239,7 +239,134 @@ pub(crate) fn fresh_figures() -> Option<Figures> {
 /// The card's memory as the layer goes by it this frame; `None`: the
 /// system reports no figures.
 pub(crate) fn figures() -> Option<Figures> {
-    look().figures
+    let figures = look().figures;
+    if let Some(host) = crate::host::host_if_initialized() {
+        reserve_look(host, figures);
+    }
+    figures
+}
+
+/// Cards or `--card-budget` caps strictly below this reserve VRAM by default.
+const SMALL_CARD: u64 = 10 << 30;
+const RESERVE_EVERY: Duration = Duration::from_secs(1);
+const RESERVE_STEP: u64 = 32 << 20;
+const RESERVE_SAID: u64 = 256 << 20;
+const RESERVE_TRIES: u32 = 5;
+
+fn card_memory_of(adapter: u64, asked: u64) -> u64 {
+    match (adapter, asked) {
+        (0, a) => a,
+        (d, 0) => d,
+        (d, a) => d.min(a),
+    }
+}
+
+fn reserve_for(asked: Option<&str>, uma: Option<bool>, memory: u64) -> bool {
+    let asked = asked.map(|v| v.trim().to_ascii_lowercase());
+    match asked.as_deref() {
+        _ if uma == Some(true) => false,
+        Some("0" | "off" | "false" | "no") => false,
+        Some("1" | "on" | "true" | "yes") => true,
+        _ => uma == Some(false) && memory != 0 && memory < SMALL_CARD,
+    }
+}
+
+fn reserve_on(host: &crate::host::Host) -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if let Some(&on) = ON.get() {
+        return on;
+    }
+    let memory = card_memory_of(host.adapter_memory(), ASKED.load(Relaxed));
+    let set = std::env::var("BOGDY_VRAM_RESERVE").ok();
+    let uma = host.uma();
+    let on = reserve_for(set.as_deref(), uma, memory);
+    *ON.get_or_init(|| {
+        tracing::info!(
+            on,
+            card_mb = memory >> 20,
+            integrated = ?uma,
+            "card memory: VRAM reservation (BOGDY_VRAM_RESERVE={}; auto under {} MB on discrete cards)",
+            set.as_deref().map_or("unset", str::trim),
+            SMALL_CARD >> 20
+        );
+        on
+    })
+}
+
+fn reserve_target(available: u64, current: u64, budget: u64) -> u64 {
+    available.max(current).min(budget)
+}
+
+fn reserve_due(target: u64, set: Option<u64>, current: u64) -> bool {
+    target != 0
+        && set.is_none_or(|s| s.abs_diff(target) >= RESERVE_STEP || current.saturating_add(RESERVE_STEP) < target)
+}
+
+fn reserve_line(target: u64, now: u64, available: u64, budget: u64, system: u64, before: u64) -> String {
+    format!(
+        "card memory: {} MB reserved for this process (BOGDY_VRAM_RESERVE): asked {} MB, available {} MB, \
+         budget {} MB (system {} MB), held before {} MB",
+        now >> 20,
+        target >> 20,
+        available >> 20,
+        budget >> 20,
+        system >> 20,
+        before >> 20
+    )
+}
+
+struct Reservation {
+    at: Option<Instant>,
+    set: Option<u64>,
+    refused: u32,
+}
+
+static RESERVATION: Mutex<Reservation> = Mutex::new(Reservation { at: None, set: None, refused: 0 });
+
+/// Adapted from `ka1qux/clancy-larp` (`CLANCY_VRAM_RESERVE`).
+fn reserve_look(host: &crate::host::Host, figures: Option<Figures>) {
+    let Some(f) = figures.filter(|f| f.budget != 0) else { return };
+    if !reserve_on(host) {
+        return;
+    }
+    let mut r = match RESERVATION.try_lock() {
+        Ok(r) => r,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return,
+    };
+    if r.refused >= RESERVE_TRIES || r.at.is_some_and(|at| at.elapsed() < RESERVE_EVERY) {
+        return;
+    }
+    r.at = Some(Instant::now());
+    let Some([[_, _, available, current], _]) = host.video_memory_groups() else { return };
+    let target = reserve_target(available, current, f.budget);
+    if !reserve_due(target, r.set, current) {
+        return;
+    }
+    match host.reserve_video_memory(target) {
+        Ok(()) => {
+            let now = host.video_memory_groups().map_or(target, |[own, _]| own[3]);
+            let line = reserve_line(target, now, available, f.budget, f.system, current);
+            if r.set.is_none_or(|s| s.abs_diff(target) >= RESERVE_SAID) {
+                tracing::info!("{line}");
+            } else {
+                tracing::debug!("{line}");
+            }
+            (r.set, r.refused) = (Some(target), 0);
+        }
+        Err(e) => {
+            r.refused += 1;
+            if r.refused == 1 || r.refused == RESERVE_TRIES {
+                tracing::warn!(
+                    "card memory: SetVideoMemoryReservation({} MB) refused ({e}; available {} MB, held {} MB){}",
+                    target >> 20,
+                    available >> 20,
+                    current >> 20,
+                    if r.refused == RESERVE_TRIES { "; stopping retries" } else { "" }
+                );
+            }
+        }
+    }
 }
 
 /// The texture detail the player asked for (`bogdy_game` `settings.rs`
@@ -1366,5 +1493,24 @@ mod tests {
             run(&mut p, CALM, LOWER_FRAMES << MOST_BOUNCES);
         }
         assert!(p.bounces <= MOST_BOUNCES);
+    }
+
+    #[test]
+    fn vram_reserve_policy_targets_small_discrete_cards_only() {
+        assert_eq!(card_memory_of(0, 8 * GIB), 8 * GIB);
+        assert_eq!(card_memory_of(16 * GIB, 0), 16 * GIB);
+        assert_eq!(card_memory_of(16 * GIB, 8 * GIB), 8 * GIB);
+        assert!(reserve_for(None, Some(false), 8 * GIB));
+        assert!(!reserve_for(None, Some(false), 12 * GIB));
+        assert!(!reserve_for(None, Some(true), 8 * GIB));
+        assert!(!reserve_for(Some("1"), Some(true), 8 * GIB));
+        assert!(reserve_for(Some("1"), Some(false), 16 * GIB));
+        assert!(!reserve_for(Some("0"), Some(false), 8 * GIB));
+        assert_eq!(reserve_target(5 * GIB, 2 * GIB, 6 * GIB), 5 * GIB);
+        assert_eq!(reserve_target(4 * GIB, 6 * GIB, 6 * GIB), 6 * GIB);
+        assert!(reserve_due(4 * GIB, None, 0));
+        assert!(!reserve_due(4 * GIB, Some(4 * GIB), 4 * GIB));
+        assert!(reserve_due(4 * GIB, Some(4 * GIB), 4 * GIB - (64 << 20)));
+        assert!(!reserve_due(0, None, 0));
     }
 }

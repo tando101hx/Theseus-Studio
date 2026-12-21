@@ -1,5 +1,38 @@
 # Changelog
 
+## [2.4.0] - 2026-12-21
+
+### Fixed
+- **Building/window flicker & distant lights (2.0 regression)**: restored `CS_DistanceWindowEmissivesCulling`, `PS_DistantWindowEmissives`, `PS_DistantWindowEmissivesDeferred`, and `PS_DistantQuadLodLights` in `cullfirst.rs::in_chain()`; added `BOGDY_WINDOW_CULL_BARRIER` (default on) in `barriers.rs` / `draw.rs` to order direct and indirect dispatches of window-emissive culling shader `a1f6cdf8874960a9` before reads.
+- **Vehicle collision material flash**: broadened `nonuniform.rs` decal program `3e28ebd6128bd351` from `amd && rdna2` to all `amd` GPUs (matching the pre-2.0 fix).
+- **EV exposure (`BOGDY_EXPOSURE`)**: wired `Presenter.ev_scene` / `ev_failed` in `host.rs` for both XeFG HUDless exposure (`ev_source` before `xefg::tag`) and non-XeFG presents (`exposed_draw` with `COPY_SOURCE` fallback).
+- **Weather fix deduplication & `VarIableWeather 0.2.2`**: integrated `mods/VarIableWeather.dll` + `mods/VarIableWeather.ini` (GPL-3.0, license in `licenses/VarIableWeather-LICENSE.txt`). Outer F10 `variable_weather` and launcher `weatherFix` sync atomically with `[weather] enabled = 0|1` in `VarIableWeather.ini`; built-in legacy `weather_fix` stays in Advanced and built-in weather/rain hooks automatically yield while `VarIableWeather 0.2.2` is active.
+- **Missing-file popup texts**: replaced stale `Theseus-win64.zip` references with the Theseus release archive name, added actionable Chinese guidance for missing `XeSS-Multi` 3×/4× components, aligned `nvngx_latewarp.dll` zh-CN note, and restored the `"were not restored"` wording expected by `pcsetup::shaders` tests.
+
+### Changed / Optimized
+- **VRAM & low-end stability (ported from `clancy-larp` 1.11.0)**:
+  - `BOGDY_COMMIT_PRESSURE` (default on Windows, off on Wine): 5s commit-limit polling with hysteresis (`<3 GiB` Tight, `<1.5 GiB` Critical, `>=2.5 GiB` Tight, `>=5 GiB` Normal) trims `kept_mips` (`mips.rs`).
+  - `BOGDY_VRAM_RESERVE`: reserves VRAM pressure headroom on smaller cards (`cardmem.rs`).
+  - `texheap.rs`: AMD GPUs use 32 MiB compact blocks when `budget <= 16 GiB` or free headroom `< 6 GiB` (`BOGDY_TEX_BLOCK_MB` still overrides).
+  - `ownedslab.rs`: defaulted `BOGDY_COPY_SLAB_BUDGET` on.
+  - Registered `BOGDY_WINDOW_CULL_BARRIER`, `BOGDY_VRAM_RESERVE`, `BOGDY_COMMIT_PRESSURE`, `BOGDY_ALLOW_TAA_OFF`, `BOGDY_SECONDARY_MIP_BIAS`, `BOGDY_WINDOW_FENCE`, and `BOGDY_COLOR_FILTER` in `pipeline/manifest.rs` `RUNTIME_ONLY` so shader/pipeline caches are not invalidated.
+- **XeSS-Multi 3×/4× pacing**: stopped forcing `BOGDY_XEFG_ENHANCED=1` for `XeSS-Multi` 3×/4× (kept on native 2× only) so CPU wall-clock `frame_render_time` spikes do not fight `MFGUnlocker`'s `flip_queue`; set `FTInput=2` in `Theseus-3x.ini` / `Theseus-4x.ini` / `OptiScaler.ini`.
+- **`dlssg-to-xefg` build-24 staged (not auto-enabled)**: copied `dlssg_to_xefg_intel_is_better.dll` + GPL-3.0 license into `XeSS-Multi/OptiScaler/custom/dlssg-to-xefg/` (and `licenses/dlssg-to-xefg-LICENSE.txt`). Because `dlssg-to-xefg` requires `OptiScaler/streamline/` DLLs (`sl.interposer.dll` etc.) which are not bundled, it is staged for manual opt-in instead of wired to a broken default toggle. Note: AMD hardware flip metering beyond 2× also requires driver registry DWORD `Gmx_DriverFramePacingMaxGenFrames`.
+
+### Ported from VODKA `v0.9.0-rc.2`
+- **#3894 NVIDIA clothing flicker**: updated `emit/lower.rs` and `emit/shader.rs` (including promoted CBV handling).
+- **#1566 road headlight speckles**: updated `emit/bitcode/opt.rs`.
+- **#3916 native 5120×2160 lighting tiles**: added `wide_tiles.rs`, `emit/by_hash/wide_tiles.rs`, updated `emit/by_hash.rs`, `shader_replace.rs`, 16 HLSLs, and deployed 20 rebuilt DXILs into `shader-replace/` (keeping all 14 Theseus-only DXILs).
+- **#4684 specular F0**: updated `f0c91b4d2578f5bf.compute.hlsl`.
+- **#4057 local shadow `/9`**: updated `b1eb5db361c10621` / `c07823591d4c66c0`.
+- **#3853 moiré / shimmer**: added `perf_flags.rs` and secondary mip bias handling in `sampler.rs` (`BOGDY_SECONDARY_MIP_BIAS`).
+- **#4360 night window flicker**: added `BOGDY_WINDOW_FENCE` barrier ordering in `barriers.rs` / `draw.rs`.
+- **#3069 live yellow-cast reduction (`color_filter`)**: wired `transfer.hlsl`, `color_filter.rs`, `planes.rs`, `dlss/nr.rs`, `dlss/nr/shader.hlsl`, `dlssfg.rs`, `host.rs`, F10 `color_filter` slider (`BOGDY_COLOR_FILTER`, 0–100%), and launcher `Effects` section.
+- **24 resolutions, aspect-ratio filter & themed dropdowns**: expanded `fallbackResolutions` / `AUTO_SIZES` to 24 resolutions, added `aspectRatio` filter + black-bar / downsampling hints, added `src/dropdown.ts` keyboard-accessible themed `<select>` dropdowns styled with Theseus theme variables and `<optgroup>` headers, and localized all new UI strings in `zh-CN.ts` and `zh.rs` (keeping `THESEUS` name, logo, and palette).
+- **Save recovery & manifest lookup**: case-insensitive `MicrosoftGame.config` (+ `.Config.txt` fallback) across engine/ultrawide/launcher, plus non-destructive `00000000` → `7952987A` save & container recovery in `apps/bogdy/src/run.rs` / `run/legacy.rs`.
+- **Stability & resource fixes**: TAA jitter guard (`8c0a147c`, `BOGDY_ALLOW_TAA_OFF`), flag `0x40` texture release (`37b2b2ae`, `apps/bogdy/src/mips.rs`), HDR tiled-alias isolation (#4803, `poolheap.rs`), fallback samplers (`descriptor/host.rs`), and `dlss.rs:136` update.
+- **Not ported**: upstream VIrage benchmark tab (`select.dataset.benchField`) and `tests_launch.rs` test absent from Theseus.
+
 ## [2.0] - 2026-12-19
 
 Wholesale merge of VODKA 0.8.0 (all crates renamed bogdy) on top of Theseus 1.8. Not a cherry-pick: the full 0.8.0 source tree (`crates/`, `apps/bogdy`, `crats/bogdy-overlay`, upstream 0.8.0 `shaders/replace`, `launcher/src/vram-model.json`, `locales/`).

@@ -3692,6 +3692,10 @@ mod backbuffer_budget_tests {
     fn budgets_include_the_actual_ultrawide_ui_and_tile_padding() {
         for (w, h, expected) in [
             (5120, 2160, 0x0B20_0000), // 5171x2182 UI after the pause map adjustment
+            (3840, 1600, 0x0880_0000),
+            (1600, 900, 0x04E0_0000),
+            (1440, 1080, 0x0640_0000),
+            (2160, 1440, 0x0660_0000),
             (5160, 2160, 0x0B40_0000),
             (3440, 1440, 0x0800_0000),
             (5120, 1440, 0x0BC0_0000),
@@ -3715,6 +3719,7 @@ mod backbuffer_budget_tests {
         for c in def.choices {
             let (w, h) = bogdy_game::settings::size_of(c.value);
             if !bogdy_game::settings::title_lists(w, h) {
+                assert!(bogdy_ultrawide::host_covers_size((w, h)), "{}", c.text);
                 assert_eq!(
                     bogdy_game::settings::ui_plane(w, h),
                     bogdy_ultrawide::ui_size((w, h)),

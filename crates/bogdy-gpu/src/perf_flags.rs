@@ -13,6 +13,26 @@ pub(crate) fn env_bool(cell: &OnceLock<bool>, var: &str, label: &str) -> bool {
     })
 }
 
+/// [`env_bool`] for a switch that is off unless asked for: on only when set
+/// to `1`, `on`, `true` or `yes` ([`flag_opted_in`]).
+pub(crate) fn env_opt_in(cell: &OnceLock<bool>, var: &str, label: &str) -> bool {
+    *cell.get_or_init(|| {
+        let on = flag_opted_in(std::env::var_os(var).as_deref());
+        tracing::info!(on, "perf: {label} ({var}, off unless 1)");
+        on
+    })
+}
+
+/// Whether an opt-in switch's value turns it on: `1`, `on`, `true` or `yes`,
+/// trimmed like [`flag_on`] and case-insensitive. Unset, empty, `0`, `off`
+/// and anything else leave it off.
+fn flag_opted_in(value: Option<&std::ffi::OsStr>) -> bool {
+    value
+        .and_then(|v| v.to_str())
+        .map(str::trim)
+        .is_some_and(|v| ["1", "on", "true", "yes"].iter().any(|on| v.eq_ignore_ascii_case(on)))
+}
+
 /// Whether a flag's value leaves its optimization on: unset, or anything but
 /// `0` / `off`. The value is trimmed first: `set BOGDY_UPLOAD_ARENA_SHARED=0 ` in a
 /// `.cmd` keeps the space, and the switch must still turn the path off.

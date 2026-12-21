@@ -54,6 +54,13 @@ pub(crate) fn in_chain(name: &str) -> bool {
         || has("BatchNoCull")
         || has("CullMaskPass")
         || n == "CS_Visibility"
+        || n == "CS_DistanceWindowEmissivesCulling"
+        || matches!(
+            n,
+            "PS_DistantWindowEmissives"
+                | "PS_DistantWindowEmissivesDeferred"
+                | "PS_DistantQuadLodLights"
+        )
 }
 
 /// Whether a `stage` shader with `container` is part of the culling chain
@@ -100,6 +107,9 @@ mod tests {
             "CS_Tree_BatchCull",
             "CS_Visibility",
             "CS_CullMaskPass",
+            "CS_DistanceWindowEmissivesCulling_8ff56a6e",
+            "PS_DistantWindowEmissivesDeferred_58ac1373",
+            "PS_DistantQuadLodLights_deadbeef",
         ] {
             assert!(in_chain(n), "{n}");
         }

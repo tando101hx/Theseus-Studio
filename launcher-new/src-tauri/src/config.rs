@@ -312,6 +312,120 @@ impl Default for Config {
     }
 }
 
+/// Finds `mods/VarIableWeather.dll` + `VarIableWeather.ini` relative to the
+/// launcher root (or custom `mods_dir` when set).
+pub(crate) fn variable_weather_paths(root: &Path, mods_dir: &Path) -> Option<(PathBuf, PathBuf)> {
+    let candidates = [mods_dir, &root.join("mods")];
+    for dir in candidates {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        let dll = dir.join("VarIableWeather.dll");
+        if dll.is_file() {
+            return Some((dll, dir.join("VarIableWeather.ini")));
+        }
+    }
+    None
+}
+
+pub(crate) fn parse_variable_weather_enabled(text: &str) -> Option<bool> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut in_weather = false;
+    let mut found = None;
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with([';', '#']) {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            in_weather = line[1..line.len() - 1].trim().eq_ignore_ascii_case("weather");
+            continue;
+        }
+        if !in_weather {
+            continue;
+        }
+        let Some((key, rest)) = line.split_once('=') else { continue };
+        if !key.trim().eq_ignore_ascii_case("enabled") {
+            continue;
+        }
+        let value = rest.split([';', '#']).next().unwrap_or("").trim();
+        if matches!(value, "1") || value.eq_ignore_ascii_case("true") || value.eq_ignore_ascii_case("on") || value.eq_ignore_ascii_case("yes") {
+            found = Some(true);
+        } else if matches!(value, "0") || value.eq_ignore_ascii_case("false") || value.eq_ignore_ascii_case("off") || value.eq_ignore_ascii_case("no") {
+            found = Some(false);
+        }
+    }
+    found
+}
+
+pub(crate) fn read_variable_weather_enabled(root: &Path, mods_dir: &Path) -> Option<bool> {
+    let (_dll, ini) = variable_weather_paths(root, mods_dir)?;
+    match fs::read_to_string(&ini) {
+        Ok(text) => Some(parse_variable_weather_enabled(&text).unwrap_or(true)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(true),
+        Err(_) => Some(false),
+    }
+}
+
+pub(crate) fn sync_variable_weather_ini(root: &Path, mods_dir: &Path, enabled: bool) -> Result<bool> {
+    let Some((_dll, ini)) = variable_weather_paths(root, mods_dir) else {
+        return Ok(false);
+    };
+    let existing = match fs::read_to_string(&ini) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e).with_context(|| format!("Reading {}", ini.display())),
+    };
+    let bom = existing.starts_with('\u{feff}');
+    let body = existing.strip_prefix('\u{feff}').unwrap_or(&existing);
+    let newline = if body.contains("\r\n") { "\r\n" } else { "\n" };
+    let replacement = format!("enabled = {}", u8::from(enabled));
+    let mut lines: Vec<String> = body.lines().map(str::to_owned).collect();
+    let mut weather_start = None;
+    let mut weather_end = lines.len();
+    let mut enabled_idx = None;
+    let mut in_weather = false;
+    for (i, raw) in lines.iter().enumerate() {
+        let line = raw.trim();
+        if line.starts_with('[') && line.ends_with(']') {
+            if in_weather {
+                weather_end = i;
+                break;
+            }
+            if line[1..line.len() - 1].trim().eq_ignore_ascii_case("weather") {
+                in_weather = true;
+                weather_start = Some(i);
+            }
+            continue;
+        }
+        if in_weather && !line.is_empty() && !line.starts_with([';', '#']) {
+            if let Some((key, _)) = line.split_once('=') {
+                if key.trim().eq_ignore_ascii_case("enabled") {
+                    enabled_idx = Some(i);
+                }
+            }
+        }
+    }
+    if let Some(i) = enabled_idx {
+        lines[i] = replacement;
+    } else if let Some(start) = weather_start {
+        lines.insert(start + 1.min(weather_end - start), replacement);
+    } else {
+        if !lines.is_empty() && !lines.last().is_some_and(|l| l.is_empty()) {
+            lines.push(String::new());
+        }
+        lines.push("[weather]".to_owned());
+        lines.push(replacement);
+    }
+    let mut out = String::from(if bom { "\u{feff}" } else { "" });
+    out.push_str(&lines.join(newline));
+    out.push_str(newline);
+    if existing != out {
+        settings::atomic_write(&ini, out.as_bytes())?;
+    }
+    Ok(true)
+}
+
 impl Config {
     pub fn initial(base: &Path) -> Self {
         let mut config = crate::platform::initial(base);
@@ -400,6 +514,12 @@ impl Config {
                     config.launch.game_language = "auto".into();
                     dirty = true;
                 }
+                if let Some(vw_on) = read_variable_weather_enabled(base, &config.paths.mods_dir) {
+                    if config.launch.weather_fix != vw_on {
+                        config.launch.weather_fix = vw_on;
+                        dirty = true;
+                    }
+                }
                 if config.migrate_profiles() || dirty {
                     let _ = config.save(base);
                 }
@@ -420,7 +540,9 @@ impl Config {
         let saved = self;
         let mut bytes = serde_json::to_vec_pretty(saved)?;
         bytes.push(b'\n');
-        settings::atomic_write(&base.join("launcher-config.json"), &bytes)
+        settings::atomic_write(&base.join("launcher-config.json"), &bytes)?;
+        let _ = sync_variable_weather_ini(base, &self.paths.mods_dir, self.launch.weather_fix);
+        Ok(())
     }
 
     pub fn validate(&self) -> Result<()> {

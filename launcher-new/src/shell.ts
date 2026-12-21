@@ -1,3 +1,4 @@
+import { closeDropdown, dropdownTarget, syncDropdowns } from './dropdown'
 import { parents } from './pages/settings/sections'
 import { requiredSetupFailure, syncRunnerControls } from './runner-settings'
 import { actionbar, requestPlayAfterFocus, updateActionbar, updateTopbarLiveChip } from './actionbar'
@@ -483,7 +484,7 @@ export function navigate(event: KeyboardEvent): boolean {
   if (event.ctrlKey && /^[1-4]$/.test(event.key)) {
     selectTab(primary[Number(event.key) - 1], true)
   } else if (!event.ctrlKey && !event.metaKey && !event.shiftKey && /^[qe]$/i.test(event.key) &&
-      !(event.target as Element).closest('input:not([type=range],[type=checkbox]), textarea, select, [contenteditable], :popover-open')) {
+      !(event.target as Element).closest('input:not([type=range],[type=checkbox]), textarea, select, :is([contenteditable], :popover-open)')) {
     const items = [...document.querySelectorAll<HTMLButtonElement>('.tab-track [role=tab]')]
     if (!items.length) return false
     const index = items.findIndex(item => item.getAttribute('aria-selected') === 'true')
@@ -521,7 +522,11 @@ function renderPane(): void {
   const { page } = pages[state.tab]
   const html = page.render()
   if (page.restoreFocus) replaceContent(pane, html)
-  else pane.innerHTML = html
+  else {
+    closeDropdown(pane)
+    pane.innerHTML = html
+    syncDropdowns(pane)
+  }
   page.mounted?.()
 
   updateChrome()
@@ -700,7 +705,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
   if (name === 'manage-profiles') {
     selectTab('Settings')
     el('settings-profile-bar')?.showPopover()
-    el('settings-profile')?.focus()
+    dropdownTarget(el('settings-profile'))?.focus()
     return
   }
   if (name.startsWith('profile-')) return runProfileAction(name)
@@ -966,6 +971,7 @@ function mountShell(): void {
   window.addEventListener('resize', fitShell)
   void document.fonts.ready.then(fitShell)
   const brandMark = `<svg class="brand-mark" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="30" height="30" aria-hidden="true" data-tauri-drag-region><rect x="6" y="6" width="108" height="108" rx="24" fill="var(--accent, #ffffff)"/><path d="M47.09 86.67 54.01 47.56H32.71L35.27 33.17H96.39L93.9 47.56H72.6L65.75 86.67Z" fill="var(--accent-fg, #0b0b0b)"/></svg>`
+  closeDropdown(app)
   app.innerHTML = `
     <div class="app-frame" id="app-frame">
       <div class="titlebar" data-tauri-drag-region>
@@ -1073,7 +1079,7 @@ async function changeLanguage(value: string): Promise<void> {
   void syncWindowMaxState()
   const canvas = el('canvas')
   if (canvas) canvas.scrollTop = scroll
-  el('launcher-language')?.focus({ preventScroll: true })
+  dropdownTarget(el('launcher-language'))?.focus({ preventScroll: true })
   void saveConfig().catch(() => { /* saveConfig already reports errors. */ })
 }
 

@@ -281,13 +281,15 @@ options! {
     EFFECTS("Effects") {
         "motion_blur" => row("Motion blur", "Blurs fast movement."),
         "depth_of_field" => row("Depth of field", "Blurs whatever is outside the camera's focus, mostly in cutscenes."),
+        "color_filter" => row("Colour filter",
+            "Reduces the yellow cast in the picture. 0% leaves it unchanged; 100% gives the strongest correction.").slider(),
         "vignette" => row("Vignette", "Darkens the corners of the screen."),
         "aim_vignette" => row("Aim and speed vignette", "Darkens the corners while you aim or drive fast."),
         "dark_edges" => row("Dark screen edges",
             "Darkens the borders of the picture. If the edges look blocky with this off, turn it back on."),
         "heat_haze" => row("Heat haze", "Shimmer above hot roads and engines."),
-        "rain_fix" => row("Rain fix",
-            "Brings back missing rain in free roam. Missions and cutscenes keep their own rain."),
+        "variable_weather" => row("VarIableWeather 0.2.2",
+            "Dynamic weather and rain fix mod (VarIableWeather.ini). Synced with launcher."),
     }
     EXPERIMENTAL("Experimental") {
         "neural_rendering" => row("Neural Rendering",
@@ -620,7 +622,7 @@ mod tests {
 
     #[test]
     fn every_setting_and_control_appears_once_with_short_distinct_copy() {
-        const HIDDEN: &[&str] = &[];
+        const HIDDEN: &[&str] = &["rain_fix"];
         let mut expected: Vec<_> = definitions()
             .filter(|s| ((!s.at_launch() && !s.ini_only()) || s.key == "resolution") && !HIDDEN.contains(&s.key))
             .map(|s| Item::Option(s.key))

@@ -132,6 +132,11 @@ fn asked_upscaler() -> u32 {
     resolve_upscaler(ASKED_UPSCALER.load(Relaxed), ready)
 }
 
+/// Whether the next frame reset will use an external temporal upscaler.
+pub fn external_requested() -> bool {
+    wanted() && NOT_USED.get().is_none() && asked_upscaler() != OWN
+}
+
 /// The backend Auto would use with the runtimes already prepared for this run.
 pub fn default_upscaler() -> u32 {
     evidence_upscaler(None, false)

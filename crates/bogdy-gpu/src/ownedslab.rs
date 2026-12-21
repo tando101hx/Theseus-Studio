@@ -524,7 +524,7 @@ pub(crate) fn reserved() -> u64 {
 fn budget_gate_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("BOGDY_COPY_SLAB_BUDGET").is_ok_and(|v| v.trim() == "1");
+        let on = crate::enabled_by_default("BOGDY_COPY_SLAB_BUDGET");
         tracing::info!(on, "perf: gate copy slab growth on card budget (BOGDY_COPY_SLAB_BUDGET)");
         on
     })

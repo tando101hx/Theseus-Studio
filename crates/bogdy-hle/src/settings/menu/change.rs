@@ -20,6 +20,9 @@ pub(super) fn default_value(s: &State, opt: &Opt) -> Option<f64> {
             let on = std::env::var("BOGDY_RAIN_FIX").is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true"));
             Some(if on { 1.0 } else { 0.0 })
         }
+        Target::VariableWeather => {
+            Some(if bogdy_game::variable_weather::read_enabled().unwrap_or(true) { 1.0 } else { 0.0 })
+        }
         _ => crate::settings::layer_default(def)
             .and_then(|text| def.choices.iter().find(|c| c.text == text))
             .map(|c| c.value)
@@ -75,7 +78,7 @@ impl Steps {
 }
 
 fn previews(def: &Setting) -> bool {
-    matches!(def.target, Target::FirstPersonFov | Target::PanelScale)
+    matches!(def.target, Target::FirstPersonFov | Target::PanelScale | Target::ColorFilter)
 }
 
 pub(super) fn edit(s: &mut State, item: Item, action: Action, now: Instant) -> bool {
@@ -203,6 +206,9 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
         w @ (When::Now | When::Reset) if !def.target.in_block() => {
             opt.running = to;
             ours(def, to.map(|i| def.choices[i].value));
+            if def.target == Target::Upscaler && s.live && crate::settings::queue_taa_for_switch(&mut s.opts) {
+                QUEUED.store(true, std::sync::atomic::Ordering::Release);
+            }
             if w == When::Now {
                 "at once, by the layer"
             } else {
@@ -220,6 +226,6 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
         "settings       menu: {} {} -> {}, {when}; {saved}",
         def.key,
         was,
-        opt.text(to)
+        s.opts[o].text(to)
     );
 }

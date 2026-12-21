@@ -290,8 +290,8 @@ export const launchFields: LaunchFieldMeta[] = [
   },
   {
     key: 'ultrawide',
-    label: 'Ultrawide',
-    description: '',
+    label: 'Ultrawide options (uw-options.ini)',
+    description: 'Native display size with FOV/HUD options from uw-options.ini. Applies with Resolution set to Auto.',
     control: 'toggle',
   },
   {
@@ -343,8 +343,8 @@ export const launchFields: LaunchFieldMeta[] = [
   },
   {
     key: 'weatherFix',
-    label: 'Dynamic Weather Fix (Experimental)',
-    description: 'Try this if the weather stops changing.',
+    label: 'Weather & Rain Fix (VarIableWeather 0.2.2)',
+    description: 'Toggles VarIableWeather 0.2.2 (includes rain fix), synced with F10.',
     control: 'toggle',
   },
   {
@@ -601,6 +601,7 @@ export const graphicsTabFields: string[] = [
   'hdr_black_level',
   'hdr_brightness',
   'hdr_paper_white',
+  'aspectRatio',
   'resolution',
   'ultrawide',
   'allowTearing',
@@ -636,6 +637,7 @@ export const stickFields: string[] = [
 export const postfxFields: string[] = [
   'motion_blur',
   'depth_of_field',
+  'color_filter',
   'vignette',
   'aim_vignette',
   'dark_edges',
@@ -722,6 +724,7 @@ export const friendlyDescriptions: Record<string, string> = {
   decoration_resolution_shift: 'Controls tattoo and decal sharpness (0 = full, 3 = 1/8). Restart required.',
   motion_blur: '',
   depth_of_field: 'Blurs objects outside the focus area.',
+  color_filter: 'Reduces the yellow cast in the picture. 0% leaves it unchanged; 100% gives the strongest correction.',
   vignette: 'Darkens the corners of the screen.',
   aim_vignette: 'Darkens corners when aiming or driving fast.',
   dark_edges: 'Removes dark screen borders. Turn back on if edges look blocky.',
@@ -935,20 +938,75 @@ const seriesSNative = new Set(['1280x720', '1280x800', '1664x936', '1680x1050', 
 
 type Display = Pick<Hardware, 'displayWidth' | 'displayHeight'>
 
-export const resolutionChoices = [
+const fallbackResolutions = [
+  '5120x2160', '5120x1440', '3840x2400', '3840x2160', '3840x1600', '3840x1080',
+  '3440x1440', '2880x1920', '2880x1800', '2560x1600', '2560x1440', '2560x1080',
+  '2160x1440', '1920x1200', '1920x1080', '1680x1050', '1664x936', '1600x1200',
+  '1600x900', '1440x1080', '1440x900', '1280x960', '1280x800', '1280x720',
+]
+
+export function resolutionChoices(definitions: ReadonlyMap<string, Definition>): readonly string[] {
+  return definitions.get('resolution')?.choices ?? fallbackResolutions
+}
+
+export const aspectRatios = ['16:9', '16:10', '21:9', '32:9', '3:2', '4:3'] as const
+type Aspect = typeof aspectRatios[number]
+
+// Match settings::aspect_group, including rounded and ultrawide display modes.
+export function aspectGroup(width?: number | null, height?: number | null): Aspect | undefined {
+  if (!width || !height) return
+  return aspectRatios.find(ratio => {
+    const [x, y] = ratio.split(':').map(Number)
+    const a = width * y, b = height * x
+    return Math.max(a, b) * 100 <= Math.min(a, b) * 103
+  })
+}
+
+export function resolutionAspect(size: string): Aspect | undefined {
+  const [w, h] = size.split('x').map(Number)
+  return aspectGroup(w, h)
+}
+
+export function displayAspect(display?: Display): Aspect | undefined {
+  return aspectGroup(display?.displayWidth, display?.displayHeight)
+}
+
+export function resolutionGroups(sizes: readonly string[], display?: Display) {
+  const first = displayAspect(display)
+  const order = first ? [first, ...aspectRatios.filter(a => a !== first)] : aspectRatios
+  return order.map(aspect => ({ aspect, sizes: sizes.filter(size => resolutionAspect(size) === aspect) }))
+    .filter(group => group.sizes.length)
+}
+
+// Only the output size is saved. Keep an explicit choice until its group changes.
+export function resolutionForAspect(aspect: string, launch: LaunchOptions, sizes: readonly string[], display?: Display): string {
+  if (aspect === 'default') return 'default'
+  if (resolutionAspect(launch.resolution) === aspect) return launch.resolution
+  const output = outputSize(launch.console, launch.resolution, display, launch.ultrawide)
+  const height = Number(output.split('x')[1])
+  const group = sizes.filter(size => resolutionAspect(size) === aspect)
+  return group.find(size => {
+    const [w, h] = size.split('x').map(Number)
+    return h <= height && w <= (display?.displayWidth || Infinity) && h <= (display?.displayHeight || Infinity)
+  }) ?? group.at(-1) ?? launch.resolution
+}
+
+// Keep new presets manual-only, matching AUTO_SIZES in hardware.rs.
+const autoSizes = [
   '3840x2400', '3840x2160', '3440x1440', '2560x1600', '2560x1440', '1920x1200',
   '1920x1080', '1680x1050', '1664x936', '1280x800', '1280x720',
 ]
 
 // Same ranking as hardware::default_resolution. Choices descend by pixel count.
-export function outputSize(profile: string, resolution: string, display?: Display): string {
+export function outputSize(profile: string, resolution: string, display?: Display, ultrawide = false): string {
   if (resolution !== 'default') return resolution
   const { displayWidth: width, displayHeight: height } = display ?? {}
   const x = profile === 'series-x'
   if (width == null || height == null) return x ? '3840x2160' : '1920x1080'
+  if (ultrawide && width >= 640 && width <= 7680 && height >= 360 && height <= 4320) return `${width}x${height}`
   const cap = x ? 3840 * 2400 : 2560 * 1440
   let largest: string | undefined
-  for (const size of resolutionChoices) {
+  for (const size of autoSizes) {
     const [w, h] = size.split('x').map(Number)
     if (w > width || h > height || w * h > cap) continue
     if (w * height === h * width) return size
@@ -1004,7 +1062,7 @@ export function renderDimensions(profile: string, resolution: string, mode: stri
 
 // Use the backend's discrete choices. Population steps are intentionally uneven.
 export const percentageKeys = new Set([
-  'draw_scale', 'crowd_density', 'traffic_density', 'panel_scale', 'left_stick_sensitivity', 'right_stick_sensitivity',
+  'draw_scale', 'crowd_density', 'traffic_density', 'panel_scale', 'left_stick_sensitivity', 'right_stick_sensitivity', 'color_filter',
 ])
 
 export function percentageSlider(choices: string[], value: string, fallback = '100%') {

@@ -67,6 +67,13 @@ const RUNTIME_ONLY: &[&str] = &[
     "BOGDY_VIEW_AGE",
     // These waits affect command recording only, never the pipeline description.
     "BOGDY_RTAS_COPY_BARRIER",
+    "BOGDY_WINDOW_CULL_BARRIER",
+    "BOGDY_WINDOW_FENCE",
+    "BOGDY_COLOR_FILTER",
+    "BOGDY_ALLOW_TAA_OFF",
+    // Runtime VRAM reservation and commit-pressure trimming never change PSOs.
+    "BOGDY_VRAM_RESERVE",
+    "BOGDY_COMMIT_PRESSURE",
     // Profile storage is independent of pipeline descriptions. The actual
     // post-processing settings are hashed separately in identity_now.
     "BOGDY_DATA_DIR",

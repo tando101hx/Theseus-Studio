@@ -452,6 +452,7 @@ fn rain_fix_changes_live_and_reset_restores_the_launcher_default() {
     std::fs::write(&s.path, contents).unwrap();
     s.file = file::File::parse(contents);
     s.opts = crate::settings::options(&s.path, &s.file);
+    assert!(s.opts.iter().any(|o| o.def.target == OptionTarget::VariableWeather));
     let i = s.opts.iter().position(|o| o.def.target == OptionTarget::RainFix).unwrap();
 
     assert_eq!(s.opts[i].when(false), When::Now);
@@ -792,6 +793,39 @@ fn losing_focus_ends_a_rebind_and_ignores_what_is_still_held_on_return() {
     assert!(poll(&mut s, 0, false, &[]));
     assert!(poll(&mut s, NEXT_PAGE, true, &[]));
     assert_ne!(s.menu.page, page);
+}
+
+#[test]
+fn color_filter_changes_live_and_saves_percent_choices() {
+    if !isolated(&[]) { return }
+    let mut s = open_menu();
+    s.path = std::env::temp_dir().join(format!("bogdy-color-filter-menu-{}.ini", std::process::id()));
+    let text = "[picture]\ncolor_filter = default\n; keep\n";
+    std::fs::write(&s.path, text).unwrap();
+    s.file = file::File::parse(text);
+    s.opts = crate::settings::options(&s.path, &s.file);
+    let index = s.opts.iter().position(|o| o.def.key == "color_filter").unwrap();
+    s.opts[index].env = None;
+    s.opts[index].running = None;
+
+    let item = Item::Option("color_filter");
+    select(&mut s, Tab::Graphics, item);
+    assert!(s.menu.items.contains(&Some(item)));
+    for expected in [25, 50, 75, 100] {
+        assert!(act(&mut s, Action::Step(1), Instant::now()));
+        assert_eq!(bogdy_gpu::color_filter::reduction_percent(), expected);
+        assert!(act(&mut s, Action::Release, Instant::now()));
+        assert_eq!(bogdy_gpu::color_filter::reduction_percent(), expected);
+        let saved = std::fs::read_to_string(&s.path).unwrap();
+        assert!(saved.contains("; keep"));
+        let reread = crate::settings::options(&s.path, &file::File::parse(&saved));
+        assert_eq!(reread[index].written(), Some(f64::from(expected)));
+    }
+
+    assert!(act(&mut s, Action::Reset, Instant::now()));
+    assert_eq!(bogdy_gpu::color_filter::reduction_percent(), 0);
+    assert!(std::fs::read_to_string(&s.path).unwrap().contains("color_filter = default"));
+    std::fs::remove_file(s.path).unwrap();
 }
 
 #[test]

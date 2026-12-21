@@ -260,7 +260,10 @@ fn build_for_adapter(
                 if !path.exists() { missing = Some((*name).to_owned()); break }
             }
             if let Some(name) = missing {
-                anyhow::bail!("XeSS-Multi component missing: {name}");
+                anyhow::bail!(
+                    "XeSS-Multi 3x/4x component missing: {name} (expected under {}). Restore the XeSS-Multi folder from the full Theseus release archive, or switch Frame Generation to 2x / FSR.",
+                    folder.display()
+                );
             }
             // Apply the chosen multiplier: OptiScaler reads OptiScaler.ini, so copy
             // Theseus-3x.ini / Theseus-4x.ini over it whenever they differ.
@@ -318,7 +321,7 @@ fn build_for_adapter(
         );
         #[cfg(windows)]
         anyhow::bail!(
-            "Missing 'shader-replace' folder next to Theseus-Engine.exe ({}). Extract the full Theseus-win64.zip archive (including the shader-replace folder) into one folder, not just the .exe files.",
+            "Missing 'shader-replace' folder next to Theseus-Engine.exe ({}). Extract the full Theseus release archive (including the shader-replace folder) into one folder, not just the .exe files.",
             root.join("shader-replace").display()
         );
     };
@@ -455,11 +458,13 @@ fn build_for_adapter(
     } else if runtime == DlssFg::Int8 {
         child.env("BOGDY_DLSS_INT8_FG", "1");
     }
-    // VODKA 0.8.1: with Auto and Ultrawide the game fills the display at its
-    // own size and applies uw-options.ini; a requested size would replace both.
+    // With Auto and Ultrawide the game fills the display at its own size
+    // and applies uw-options.ini; an explicit resolution replaces both.
+    let ultrawide = launch.ultrawide && launch.resolution == DEFAULT;
     let output = if launch.resolution != DEFAULT {
         Some(launch.resolution.as_str())
-    } else if crate::hardware::ultrawide_display(launch.ultrawide, display).is_some() {
+    } else if ultrawide {
+        // Even outside auto_res's bounds, a fixed size in uw-options.ini can apply.
         None
     } else {
         let size = crate::hardware::default_resolution(&launch.console, display);
@@ -574,15 +579,42 @@ fn build_for_adapter(
     if !launch.async_compute {
         child.env("BOGDY_ASYNC_COMPUTE", "0");
     }
-    if launch.weather_fix {
-        child.env("BOGDY_WEATHER_FIX", "1");
+    let vw_root = xess_multi
+        .as_deref()
+        .and_then(Path::parent)
+        .unwrap_or(root);
+    let has_var_weather = if kind == Kind::Play && !launch.disable_native_mods {
+        let active = config::variable_weather_paths(vw_root, &paths.mods_dir).is_some();
+        if active && write {
+            let _ = config::sync_variable_weather_ini(vw_root, &paths.mods_dir, launch.weather_fix);
+        }
+        active
     } else {
+        false
+    };
+    if has_var_weather && launch.weather_fix {
+        // Mutual exclusion: VarIableWeather 0.2.2 replaces both legacy built-in
+        // weather and rain hooks while enabled.
         child.env_remove("BOGDY_WEATHER_FIX");
-    }
-    if launch.rain_fix {
-        child.env("BOGDY_RAIN_FIX", "1");
-    } else {
         child.env_remove("BOGDY_RAIN_FIX");
+    } else if has_var_weather {
+        child.env_remove("BOGDY_WEATHER_FIX");
+        if launch.rain_fix {
+            child.env("BOGDY_RAIN_FIX", "1");
+        } else {
+            child.env_remove("BOGDY_RAIN_FIX");
+        }
+    } else {
+        if launch.weather_fix {
+            child.env("BOGDY_WEATHER_FIX", "1");
+        } else {
+            child.env_remove("BOGDY_WEATHER_FIX");
+        }
+        if launch.rain_fix {
+            child.env("BOGDY_RAIN_FIX", "1");
+        } else {
+            child.env_remove("BOGDY_RAIN_FIX");
+        }
     }
     // DualSense: left unset when on, so they turn on only while a PlayStation
     // pad is connected (`1` would force the PS5 rumble curve on Xbox pads too).
@@ -637,13 +669,17 @@ fn build_for_adapter(
     if matches!(launch.ds_touchpad.as_str(), "map" | "split" | "off") {
         child.env("BOGDY_DS_TOUCHPAD", &launch.ds_touchpad);
     }
-    // Theseus 2.0: "XeSS 增强" — when XeSS frame generation is chosen, use measured frame-time pacing.
+    // Theseus 2.4: Keep `BOGDY_XEFG_ENHANCED` off by default for XeSS-Multi 3x/4x so CPU
+    // wall-clock frame_render_time spikes do not fight MFGUnlocker's flip_queue pacer.
+    // On native 2x (direct libxess_fg.dll), keep enhanced pacing when requested or unset.
     {
         let values = settings::load(&paths.data_dir).unwrap_or_default();
         let generator = values.get("frame_generator").map(String::as_str).unwrap_or("");
         let mult = values.get("frame_generation").map(String::as_str).unwrap_or("");
-        if generator == "xess" && matches!(mult, "2x" | "3x" | "4x") {
+        if generator == "xess" && mult == "2x" && xess_multi.is_none() {
             child.env("BOGDY_XEFG_ENHANCED", "1");
+        } else {
+            child.env_remove("BOGDY_XEFG_ENHANCED");
         }
     }
     if launch.ds_haptics_gain_db != 20 {

@@ -146,6 +146,7 @@ mod pickwatch;
 mod texlevels;
 mod texture;
 mod titleviews;
+pub mod color_filter;
 mod planes;
 pub use planes::exposure_status;
 mod stall;

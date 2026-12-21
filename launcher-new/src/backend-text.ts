@@ -75,9 +75,13 @@ export function backendText(source: string): string {
   const gpu = /^(\d+) adapter\(s\): (.+)\. Guest selection unverified\.$/.exec(source)
   if (gpu) return t('{0} adapter(s): {1}. Guest selection unverified.', gpu[1], gpu[2])
   // The expected directory can contain parentheses and is only shown here.
-  const missingShaders = /^Missing 'shader-replace' folder next to Theseus-Engine\.exe \((.+)\)\. Extract the full Theseus-win64\.zip archive \(including the shader-replace folder\) into one folder, not just the \.exe files\.$/.exec(source)
+  const missingShaders = /^Missing 'shader-replace' folder next to Theseus-Engine\.exe \((.+)\)\. Extract the full Theseus(?: release|-win64\.zip) archive \(including the shader-replace folder\) into one folder, not just the \.exe files\.$/.exec(source)
   if (missingShaders) {
     return t('Missing shader-replace folder next to Theseus-Engine.exe. Extract the full Theseus-win64.zip archive (including shader-replace) into one folder.') + ' (' + missingShaders[1] + ')'
+  }
+  const missingXess = /^XeSS-Multi 3x\/4x component missing: (.+) \(expected under (.+)\)\. Restore the XeSS-Multi folder from the full Theseus release archive, or switch Frame Generation to 2x \/ FSR\.$/.exec(source)
+  if (missingXess) {
+    return t('XeSS-Multi 3×/4× component missing: {0} (expected under {1}). Restore the XeSS-Multi folder from the full Theseus release archive, or switch Frame Generation to 2× / FSR.', missingXess[1], missingXess[2])
   }
   const singleKey = /^([A-Za-z0-9_]+) accepts only one key\. Remove extra bindings before saving\.$/.exec(source)
   if (singleKey) return t('{0}: {1}', singleKey[1], t('Keep only one key for this action.'))
