@@ -290,6 +290,8 @@ options! {
         "heat_haze" => row("Heat haze", "Shimmer above hot roads and engines."),
         "variable_weather" => row("VarIableWeather 0.2.2",
             "Dynamic weather and rain fix mod (VarIableWeather.ini). Synced with launcher."),
+        "leonida_cue" => row("LeonidaCue subtitles",
+            "Radio, TV and ambient subtitle enhancement (requires VISE runtime). Synced with launcher."),
     }
     EXPERIMENTAL("Experimental") {
         "neural_rendering" => row("Neural Rendering",

@@ -97,6 +97,8 @@ pub enum Target {
     RainFix,
     /// VarIableWeather 0.2.2 mod toggle (`mods/VarIableWeather.ini` `[weather] enabled`).
     VariableWeather,
+    /// LeonidaCue subtitle enhancement plugin toggle (`plugins/LeonidaAudioBridge.asi`).
+    LeonidaCue,
     /// When the performance advisor shows alerts or its limiter bar
     /// (`bogdy_gpu::overlay::advisor::Mode`): 0 off, 1 auto (problems only,
     /// default), 2 always.
@@ -264,6 +266,7 @@ impl Target {
             Target::HdrPaperWhite => Some("150"),
             Target::RainFix => Some("launcher"),
             Target::VariableWeather => Some("on"),
+            Target::LeonidaCue => Some("off"),
             Target::PerfAlerts => Some("auto"),
             Target::ColorFilter => Some("0%"),
             Target::StickCurve(_) => Some("linear"),
@@ -314,6 +317,7 @@ impl Target {
             | Target::PanelScale
             | Target::RainFix
             | Target::VariableWeather
+            | Target::LeonidaCue
             | Target::PerfAlerts
             | Target::StickSensitivity(_)
             | Target::StickCurve(_)
@@ -1170,6 +1174,16 @@ pub const SETTINGS: &[Setting] = &[
         target: Target::VariableWeather,
         choices: &[c("off", 0.0), c("on", 1.0)],
         when: When::Start("VarIableWeather.dll reads VarIableWeather.ini once when it loads"),
+        env: None,
+    },
+    Setting {
+        key: "leonida_cue",
+        page: Page::Picture,
+        label: "LeonidaCue subtitles",
+        about: "Radio, TV and ambient subtitle enhancement (requires VISE runtime). Synced with launcher.",
+        target: Target::LeonidaCue,
+        choices: &[c("off", 0.0), c("on", 1.0)],
+        when: When::Start("VISE loads plugins/LeonidaAudioBridge.asi once when the game starts"),
         env: None,
     },
     Setting {

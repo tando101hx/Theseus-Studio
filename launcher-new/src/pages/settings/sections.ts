@@ -16,7 +16,7 @@ export const groups: Partial<Record<SettingsTab, Group[]>> = {
     ['Frame generation', ['frame_generation', 'frame_generator']],
     ['Performance', ['antilag2', 'antilag2_max_fps', 'fps_mode', 'picture_mode', 'fsr_version', 'fsr_hudless', 'anisotropy']],
     ['Detail', ['texture_detail', 'draw_scale', 'crowd_density', 'traffic_density']],
-    ['Effects', ['motion_blur', 'depth_of_field', 'color_filter', 'vignette', 'aim_vignette', 'dark_edges', 'heat_haze', 'weatherFix']],
+    ['Effects', ['motion_blur', 'depth_of_field', 'color_filter', 'vignette', 'aim_vignette', 'dark_edges', 'heat_haze', 'weatherFix', 'leonidaCue']],
   ],
   display: [
     ['Screen', ['display_mode', 'aspectRatio', 'resolution', 'ultrawide', 'vsync', 'frame_rate']],

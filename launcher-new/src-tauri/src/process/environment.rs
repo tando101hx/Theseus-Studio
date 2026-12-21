@@ -533,6 +533,9 @@ fn build_for_adapter(
     if !launch.async_compute {
         child.env("BOGDY_ASYNC_COMPUTE", "0");
     }
+    if kind == Kind::Play && write {
+        let _ = config::sync_leonida_cue_enabled(root, launch.leonida_cue && !launch.disable_native_mods);
+    }
     let has_var_weather = if kind == Kind::Play && !launch.disable_native_mods {
         let active = config::variable_weather_paths(root, &paths.mods_dir).is_some();
         if active && write {

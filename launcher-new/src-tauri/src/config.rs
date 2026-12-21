@@ -106,6 +106,8 @@ pub struct LaunchOptions {
     pub vsync: bool,
     pub async_compute: bool,
     pub weather_fix: bool,
+    /// LeonidaCue subtitle enhancement plugin (`plugins/LeonidaAudioBridge.asi`).
+    pub leonida_cue: bool,
     /// Restore missing rainfall during free roam.
     pub rain_fix: bool,
     pub gpu_crash_diagnostics: bool,
@@ -203,6 +205,7 @@ impl Default for LaunchOptions {
             vsync: false,
             async_compute: true,
             weather_fix: false,
+            leonida_cue: false,
             rain_fix: false,
             gpu_crash_diagnostics: false,
             ds_input: PlayStationInput::Auto,
@@ -310,6 +313,45 @@ impl Default for Config {
             remember_window_state: true,
         }
     }
+}
+
+pub(crate) fn leonida_cue_paths(root: &Path) -> (PathBuf, PathBuf) {
+    let plugins = root.join("plugins");
+    (
+        plugins.join("LeonidaAudioBridge.asi"),
+        plugins.join(".disabled").join("LeonidaAudioBridge.asi"),
+    )
+}
+
+pub(crate) fn read_leonida_cue_enabled(root: &Path) -> Option<bool> {
+    let (on, off) = leonida_cue_paths(root);
+    if on.is_file() {
+        Some(true)
+    } else if off.is_file() {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn sync_leonida_cue_enabled(root: &Path, enabled: bool) -> Result<bool> {
+    let (on, off) = leonida_cue_paths(root);
+    if !on.is_file() && !off.is_file() {
+        return Ok(false);
+    }
+    let (src, dst) = if enabled { (&off, &on) } else { (&on, &off) };
+    if dst.is_file() {
+        if src.is_file() {
+            let _ = fs::remove_file(src);
+        }
+        return Ok(true);
+    }
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::rename(src, dst)
+        .with_context(|| format!("Moving {} to {}", src.display(), dst.display()))?;
+    Ok(true)
 }
 
 /// Finds `mods/VarIableWeather.dll` + `VarIableWeather.ini` relative to the
@@ -520,6 +562,12 @@ impl Config {
                         dirty = true;
                     }
                 }
+                if let Some(lc_on) = read_leonida_cue_enabled(base) {
+                    if config.launch.leonida_cue != lc_on {
+                        config.launch.leonida_cue = lc_on;
+                        dirty = true;
+                    }
+                }
                 if config.migrate_profiles() || dirty {
                     let _ = config.save(base);
                 }
@@ -542,6 +590,7 @@ impl Config {
         bytes.push(b'\n');
         settings::atomic_write(&base.join("launcher-config.json"), &bytes)?;
         let _ = sync_variable_weather_ini(base, &self.paths.mods_dir, self.launch.weather_fix);
+        let _ = sync_leonida_cue_enabled(base, self.launch.leonida_cue);
         Ok(())
     }
 

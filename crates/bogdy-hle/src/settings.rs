@@ -382,6 +382,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         | Target::NeuralRenderingScale
         | Target::RainFix
         | Target::VariableWeather
+        | Target::LeonidaCue
         | Target::StickSensitivity(_)
         | Target::StickCurve(_)
         | Target::PerfAlerts => None,
@@ -473,7 +474,7 @@ fn ours(def: &Setting, value: Option<f64>) {
         Target::TrafficDensity => crate::population::set_traffic(value.map(|v| v as f32)),
         Target::ColorFilter => bogdy_gpu::color_filter::ask(value),
         Target::RainFix => RAIN_FIX.store(value.map_or(0, |v| if v == 0.0 { 1 } else { 2 }), Ordering::Relaxed),
-        Target::VariableWeather => {}
+        Target::VariableWeather | Target::LeonidaCue => {}
         Target::PanelScale => panels::apply(def, value),
         Target::StickSensitivity(stick) => sticks::set_sensitivity(stick, value.unwrap_or(1.0)),
         Target::StickCurve(stick) => sticks::set_quadratic(stick, value == Some(1.0)),
@@ -566,6 +567,10 @@ fn ours_status(def: &Setting) -> String {
         Target::VariableWeather => match bogdy_game::variable_weather::read_enabled() {
             Some(_) => String::new(),
             None => "VarIableWeather.dll not found in mods.".into(),
+        },
+        Target::LeonidaCue => match bogdy_game::leonida_cue::read_enabled() {
+            Some(_) => String::new(),
+            None => "LeonidaAudioBridge.asi not found in plugins.".into(),
         },
         Target::Switch(bogdy_game::settings::Switch::WeatherFix)
             if bogdy_game::variable_weather::is_active() =>
@@ -666,6 +671,17 @@ fn save_choice(
         } {
             if bogdy_game::variable_weather::paths().is_some() {
                 bogdy_game::variable_weather::write_enabled(on)?;
+            }
+        }
+    }
+    if def.target == Target::LeonidaCue {
+        if let Some(on) = match value {
+            "on" | "1" => Some(true),
+            "off" | "0" | "default" => Some(false),
+            _ => None,
+        } {
+            if bogdy_game::leonida_cue::installed() {
+                bogdy_game::leonida_cue::write_enabled(on)?;
             }
         }
     }
@@ -828,6 +844,11 @@ fn options(path: &Path, file: &file::File) -> Vec<Opt> {
     for o in &mut opts {
         if o.def.target == Target::VariableWeather {
             if let Some(on) = bogdy_game::variable_weather::read_enabled() {
+                o.wanted = Some(usize::from(on));
+            }
+        }
+        if o.def.target == Target::LeonidaCue {
+            if let Some(on) = bogdy_game::leonida_cue::read_enabled() {
                 o.wanted = Some(usize::from(on));
             }
         }
@@ -1080,6 +1101,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::PanelScale
             | Target::RainFix
             | Target::VariableWeather
+        | Target::LeonidaCue
             | Target::StickSensitivity(_)
             | Target::StickCurve(_)
             | Target::PerfAlerts
@@ -1132,6 +1154,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::PanelScale
             | Target::RainFix
             | Target::VariableWeather
+        | Target::LeonidaCue
             | Target::StickSensitivity(_)
             | Target::StickCurve(_)
             | Target::PerfAlerts

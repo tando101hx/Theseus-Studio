@@ -14,7 +14,7 @@
 //! generation runs (`BOGDY_FG_HUDLESS=0` disables capture as an escape hatch).
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use windows::Win32::Graphics::Direct3D12::{
     D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST,
@@ -75,7 +75,7 @@ static SHOWN_NEXT: AtomicU32 = AtomicU32::new(0);
 struct Copied {
     id: u64,
     target: usize,
-    texture: ID3D12Resource,
+    texture: Arc<ID3D12Resource>,
 }
 
 static HUD_PENDING: Mutex<Vec<Copied>> = Mutex::new(Vec::new());
@@ -85,7 +85,7 @@ static HUD_NEXT_ID: AtomicU64 = AtomicU64::new(0);
 struct HudlessTextures {
     size: [u32; 2],
     format: i32,
-    textures: [ID3D12Resource; 4],
+    textures: [Arc<ID3D12Resource>; 4],
 }
 
 static HUD_TEXTURES: Mutex<Option<HudlessTextures>> = Mutex::new(None);
@@ -208,9 +208,10 @@ pub(crate) fn before_target_draw(
     list.note_gpu_work();
     // SAFETY: an open list; source transitioned to COPY_SOURCE, dest is in
     // COPY_DEST; matching dimensions, single mip/sample, same format family.
-    unsafe { list.list.CopyResource(&copy, texture) };
+    unsafe { list.list.CopyResource(copy.as_ref(), texture) };
     crate::barriers::record_textures(&list.list, std::slice::from_ref(&back));
-    list.keep(&copy);
+    // Keep the Arc reservation alive until the recording command list finishes.
+    list.hold(Box::new(copy.clone()));
     list.hold(Box::new(host_texture));
     let mut pending = lock(&HUD_PENDING);
     pending.retain(|c| id.saturating_sub(c.id) < 16);
@@ -239,7 +240,7 @@ pub(crate) fn before_target_draw(
 
 /// One of the four rotating textures that receive pre-UI copies, created in
 /// the swap chain's format family to match `target`.
-fn hudless_texture(target: &ID3D12Resource, id: u64) -> Option<ID3D12Resource> {
+fn hudless_texture(target: &ID3D12Resource, id: u64) -> Option<Arc<ID3D12Resource>> {
     // SAFETY: a live texture.
     let desc = unsafe { target.GetDesc() };
     let plain = desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
@@ -270,9 +271,9 @@ fn hudless_texture(target: &ID3D12Resource, id: u64) -> Option<ID3D12Resource> {
         ours.Flags = D3D12_RESOURCE_FLAG_NONE;
         ours.Alignment = 0;
         let textures = (0..4)
-            .map(|_| crate::dlssfg::texture(&ours, D3D12_RESOURCE_STATE_COPY_DEST))
+            .map(|_| crate::dlssfg::texture(&ours, D3D12_RESOURCE_STATE_COPY_DEST).map(Arc::new))
             .collect::<Option<Vec<_>>>()?;
-        let textures: [ID3D12Resource; 4] = textures.try_into().ok()?;
+        let textures: [Arc<ID3D12Resource>; 4] = textures.try_into().ok()?;
         *slot = Some(HudlessTextures {
             size,
             format: format.0,
@@ -280,24 +281,22 @@ fn hudless_texture(target: &ID3D12Resource, id: u64) -> Option<ID3D12Resource> {
         });
     }
     let textures = &slot.as_ref()?.textures;
-    let pending = lock(&HUD_PENDING);
-    let submitted = lock(&HUD_SUBMITTED);
-    let busy = |t: &ID3D12Resource| {
-        let at = t.as_raw() as usize;
-        pending
-            .iter()
-            .chain(submitted.iter())
-            .any(|c| c.texture.as_raw() as usize == at)
-    };
-    for i in 0..4 {
-        let pick = (id as usize + i) % 4;
-        if !busy(&textures[pick]) {
-            return Some(textures[pick].clone());
-        }
+    // Reservation stays live across pending, submitted, and the command list
+    // that tags/reads it (adapted from larpcity PR #2422).
+    if let Some(texture) = reserve_texture(textures, id) {
+        return Some(texture);
     }
-    drop((pending, submitted));
     HUD_COUNTS[HUD_BUSY].fetch_add(1, Ordering::Relaxed);
     None
+}
+
+fn reserve_texture<T>(textures: &[Arc<T>; 4], id: u64) -> Option<Arc<T>> {
+    let start = id as usize % textures.len();
+    textures[start..]
+        .iter()
+        .chain(&textures[..start])
+        .find(|texture| Arc::strong_count(texture) == 1)
+        .cloned()
 }
 
 /// A host list that recorded pre-UI copy `id` is being submitted.
@@ -322,7 +321,7 @@ pub(crate) fn submitted(id: u64) {
 /// At a present of host texture `shown`: remember it in [`SHOWN`] and take the
 /// first submitted pre-UI copy for it since its last present. Called on every
 /// present so no stale copy ever carries over into the next frame.
-pub(crate) fn presented(shown: &ID3D12Resource) -> Option<ID3D12Resource> {
+pub(crate) fn presented(shown: &ID3D12Resource) -> Option<Arc<ID3D12Resource>> {
     let shown_addr = shown.as_raw() as usize;
     if !SHOWN.iter().any(|s| s.load(Ordering::Relaxed) == shown_addr) {
         SHOWN[SHOWN_NEXT.fetch_add(1, Ordering::Relaxed) as usize % SHOWN.len()]
@@ -339,6 +338,10 @@ pub(crate) fn presented(shown: &ID3D12Resource) -> Option<ID3D12Resource> {
     } else if wanted() {
         HUD_COUNTS[HUD_MISSING].fetch_add(1, Ordering::Relaxed);
     }
+    // Note: in active gameplay the title can composite via a different pass or
+    // command-list target; emit a one-time diagnostic summary when `missing`
+    // builds up with zero composites so future logs pinpoint why capture paused.
+    static MISSING_DIAG: AtomicBool = AtomicBool::new(false);
     static REPORT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
     let mut report = lock(&REPORT);
     let now = std::time::Instant::now();
@@ -366,6 +369,12 @@ pub(crate) fn presented(shown: &ID3D12Resource) -> Option<ID3D12Resource> {
                 stale_layout,
                 "frame generation: pre-UI hudless copies, last ten seconds"
             );
+            if missing >= 120 && composites == 0 && others == 0 && !MISSING_DIAG.swap(true, Ordering::Relaxed) {
+                tracing::info!(
+                    shown_slots = ?SHOWN.iter().map(|s| format!("{:#x}", s.load(Ordering::Relaxed))).collect::<Vec<_>>(),
+                    "frame generation: no single-target draws hit SHOWN during gameplay; UI composition falls back via UI_MODE_AUTO (said once)"
+                );
+            }
         }
     }
     first.map(|c| c.texture)
@@ -387,5 +396,22 @@ mod tests {
         assert!(parse_disabled(Some("false")));
         assert!(parse_disabled(Some("no")));
         assert!(parse_disabled(Some(" OFF ")));
+    }
+
+    #[test]
+    fn a_reserved_hudless_texture_stays_unavailable_until_the_reader_releases_it() {
+        let textures = std::array::from_fn(|slot| Arc::new(slot));
+        let pending = reserve_texture(&textures, 0).unwrap();
+        let held = reserve_texture(&textures, 1).unwrap();
+        let reserved = [
+            reserve_texture(&textures, 2).unwrap(),
+            reserve_texture(&textures, 3).unwrap(),
+        ];
+        assert!(reserve_texture(&textures, 0).is_none());
+        drop(pending);
+        assert_eq!(*reserve_texture(&textures, 1).unwrap(), 0);
+        drop(held);
+        assert_eq!(*reserve_texture(&textures, 1).unwrap(), 1);
+        drop(reserved);
     }
 }

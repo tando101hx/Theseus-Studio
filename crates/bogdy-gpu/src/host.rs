@@ -19005,7 +19005,7 @@ impl Host {
             // XeFG must see the same exposed scene as the real frame, before UI.
             // Keep the source untouched. Restore both resources even if the PSO fails.
             let mut ev_source = None;
-            let ev_input_tex = pre_ui_hudless.as_ref().unwrap_or(texture);
+            let ev_input_tex = pre_ui_hudless.as_deref().unwrap_or(texture);
             let ev_from_pre_ui = pre_ui_hudless.is_some();
             if xefg_ev_needed(xefg, crate::planes::exposure_active(), read_now, crate::framewarp::active())
                 && !p.ev_failed
@@ -19126,17 +19126,19 @@ impl Host {
                     // capture directly (keeping the final HUD-containing frame
                     // in `back` so XeSS-FG interpolates the world cleanly and
                     // composites UI from the backbuffer without ghosting).
-                    list.ResourceBarrier(&[transition(pre_ui, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)]);
-                    if let Some(inputs) = crate::xefg::tag(list, pre_ui, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, [width, height]) {
+                    let pre_ui_tex = pre_ui.as_ref();
+                    list.ResourceBarrier(&[transition(pre_ui_tex, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)]);
+                    if let Some(inputs) = crate::xefg::tag(list, pre_ui_tex, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, [width, height], true) {
                         copy.hold(Box::new(inputs));
                     }
-                    list.ResourceBarrier(&[transition(pre_ui, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST)]);
+                    list.ResourceBarrier(&[transition(pre_ui_tex, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST)]);
                     copy.hold(Box::new(pre_ui.clone()));
                 } else {
                     if let Some(ref pre_ui) = pre_ui_hudless {
                         copy.hold(Box::new(pre_ui.clone()));
                     }
-                    if let Some(inputs) = crate::xefg::tag(list, ev_source.unwrap_or(texture), D3D12_RESOURCE_STATE_COPY_SOURCE, [width, height]) {
+                    let has_pre_ui = ev_from_pre_ui || !over.is_empty();
+                    if let Some(inputs) = crate::xefg::tag(list, ev_source.unwrap_or(texture), D3D12_RESOURCE_STATE_COPY_SOURCE, [width, height], has_pre_ui) {
                         copy.hold(Box::new(inputs));
                     }
                 }

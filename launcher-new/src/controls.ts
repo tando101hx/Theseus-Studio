@@ -348,6 +348,12 @@ export const launchFields: LaunchFieldMeta[] = [
     control: 'toggle',
   },
   {
+    key: 'leonidaCue',
+    label: 'LeonidaCue Subtitle Enhancement',
+    description: 'Radio, TV and ambient subtitle enhancement (requires VISE runtime), synced with F10. Default panel hotkey: =.',
+    control: 'toggle',
+  },
+  {
     key: 'rainFix',
     label: 'Rain Fix (Experimental)',
     description: 'Restores missing rain in free roam without changing mission weather.',
@@ -666,7 +672,7 @@ export const upscalingTabFields: string[] = [
 ]
 
 /** Game & everyday paths tab (launch preference + core user directories). */
-export const gameTabLaunchFields: string[] = ['gameLanguage', 'autoMinimize', 'skipIntro', 'weatherFix', 'rainFix']
+export const gameTabLaunchFields: string[] = ['gameLanguage', 'autoMinimize', 'skipIntro', 'weatherFix', 'leonidaCue', 'rainFix']
 export const gameTabPathKeys: (keyof Paths)[] = ['gameDir', 'engineExe', 'dataDir', 'cacheDir', 'bindings']
 
 /** Advanced tuning fields moved cleanly out of everyday tabs. */

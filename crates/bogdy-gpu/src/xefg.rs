@@ -35,9 +35,10 @@ const RES_HUDLESS_COLOR: u32 = 0;
 const RES_DEPTH: u32 = 1;
 const RES_MOTION_VECTOR: u32 = 2;
 const RV_ONLY_NOW: u32 = 1;
+const UI_MODE_AUTO: u32 = 0;
 const UI_MODE_NONE: u32 = 1;
-const UI_MODE_BACKBUFFER_HUDLESS: u32 = 4;
 const UI_COMPOSITION_ENABLED: u32 = 1;
+const UI_COMPOSITION_DISABLED: u32 = 0;
 const LOG_WARNING: u32 = 2;
 const XELL_SIMULATION_START: u32 = 0;
 const XELL_SIMULATION_END: u32 = 1;
@@ -403,6 +404,13 @@ struct Running {
     flags: u32,
     enabled: bool,
     tagged: bool,
+    /// Whether XeSS-FG's UI composition state is currently enabled (tracked so
+    /// frames without a pre-UI HUD-less tag cleanly disable it and retry on
+    /// error; adapted from larpcity PR #2422).
+    ui_composition: bool,
+    /// Whether `ui_composition` was just toggled to `true` on this frame
+    /// (requests `reset_history` once so temporal history doesn't blend modes).
+    ui_reset: bool,
     /// The multiplier last handed to Intel's swap chain (2 to 4; one it refused
     /// is not asked again).
     multiplier: u32,
@@ -601,14 +609,8 @@ fn build(
         }
         checked("latency binding", (api.set_latency)(fg, xell))?;
         checked("initialization", (api.init_from_desc)(fg, hwnd, desc, null(), queue.as_raw(), factory.as_raw(), &params))?;
-        // Intel XeSS-FG disables UI composition by default (interpolates UI).
-        // Enable it explicitly by default so HUD, minimap, text, and overlays
-        // are excluded from interpolation (`BOGDY_FG_HUDLESS=0` turns it off).
         if !crate::hudless::disabled() {
-            match checked("UI composition", (api.set_ui_composition)(fg, UI_COMPOSITION_ENABLED)) {
-                Ok(()) => tracing::info!(ui_mode, "XeSS frame generation: UI composition enabled (HUD exclusion ON by default)"),
-                Err(why) => tracing::warn!(why, "XeSS frame generation: could not enable UI composition"),
-            }
+            tracing::info!(ui_mode, "XeSS frame generation: UI composition AUTO mode (follows per-frame pre-UI HUD-less capture; HUD exclusion ON by default)");
         } else {
             tracing::info!("XeSS frame generation: UI composition disabled (BOGDY_FG_HUDLESS=0)");
         }
@@ -666,6 +668,8 @@ fn build(
         flags,
         enabled: false,
         tagged: false,
+        ui_composition: false,
+        ui_reset: false,
         multiplier: actual,
         max_interpolated,
         retune_reset: false,
@@ -704,6 +708,7 @@ pub(crate) fn tag(
     hudless: &ID3D12Resource,
     hudless_state: D3D12_RESOURCE_STATES,
     size: [u32; 2],
+    has_pre_ui: bool,
 ) -> Option<[ID3D12Resource; 2]> {
     let mut running = held();
     let r = running.as_mut()?;
@@ -751,9 +756,23 @@ pub(crate) fn tag(
     };
     let rest = crate::dlssfg::XEFG_INPUT_STATE;
     let (view, projection) = input.camera.map_or((IDENTITY, IDENTITY), |(v, p)| (flat(v), flat(p)));
+    let want_ui = !crate::hudless::disabled() && has_pre_ui;
+    let ui_changed = update_ui_composition(&mut r.ui_composition, want_ui, |on| {
+        let state = if on { UI_COMPOSITION_ENABLED } else { UI_COMPOSITION_DISABLED };
+        // SAFETY: live FG context owned under the presenter lock.
+        unsafe { (api.set_ui_composition)(r.fg, state) == SUCCESS }
+    });
+    if ui_changed == Some(true) {
+        r.ui_reset = true;
+        tracing::info!(
+            ui_composition = r.ui_composition,
+            has_pre_ui,
+            "XeSS frame generation: UI composition state changed"
+        );
+    }
     let now = std::time::Instant::now();
     let delta = r.last_tag.replace(now).map_or(16.667, |then| now.duration_since(then).as_secs_f32() * 1000.0);
-    let reset = input.reset || !r.enabled || r.retune_reset;
+    let reset = input.reset || !r.enabled || r.retune_reset || r.ui_reset;
     let constants = FrameConstants {
         view,
         projection,
@@ -792,6 +811,7 @@ pub(crate) fn tag(
     }
     r.tagged = true;
     r.retune_reset = false;
+    r.ui_reset = false;
     set_enabled(api, r, true);
     Some([input.depth, input.vectors])
 }
@@ -800,8 +820,26 @@ fn select_ui_mode(hudless_disabled: bool) -> u32 {
     if hudless_disabled {
         UI_MODE_NONE
     } else {
-        UI_MODE_BACKBUFFER_HUDLESS
+        // AUTO lets XeSS-FG dynamically match frames with vs without a clean
+        // pre-UI HUD-less tag (adapted from larpcity PR #2422).
+        UI_MODE_AUTO
     }
+}
+
+/// On a rejected toggle, keep the last known SDK state and retry next frame.
+fn update_ui_composition(
+    current: &mut bool,
+    wanted: bool,
+    set: impl FnOnce(bool) -> bool,
+) -> Option<bool> {
+    if *current == wanted {
+        return Some(false);
+    }
+    if !set(wanted) {
+        return None;
+    }
+    *current = wanted;
+    Some(true)
 }
 
 /// Prefer `xepacing`'s measured burst render time whenever active (`> 0.0`);
@@ -1062,7 +1100,19 @@ mod tests {
 
     #[test]
     fn ui_mode_excludes_hud_by_default() {
-        assert_eq!(select_ui_mode(false), UI_MODE_BACKBUFFER_HUDLESS);
+        assert_eq!(select_ui_mode(false), UI_MODE_AUTO);
         assert_eq!(select_ui_mode(true), UI_MODE_NONE);
+    }
+
+    #[test]
+    fn ui_composition_follows_pre_ui_availability_and_retries_on_failure() {
+        let mut enabled = false;
+        assert_eq!(update_ui_composition(&mut enabled, false, |_| unreachable!()), Some(false));
+        assert_eq!(update_ui_composition(&mut enabled, true, |on| on), Some(true));
+        assert!(enabled);
+        assert_eq!(update_ui_composition(&mut enabled, false, |_| false), None);
+        assert!(enabled);
+        assert_eq!(update_ui_composition(&mut enabled, false, |on| !on), Some(true));
+        assert!(!enabled);
     }
 }

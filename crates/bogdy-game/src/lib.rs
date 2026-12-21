@@ -3,6 +3,7 @@
 //! offsets or byte-pattern signatures).
 
 pub mod hooks;
+pub mod leonida_cue;
 pub mod manifest;
 pub mod mips;
 pub mod prompts;

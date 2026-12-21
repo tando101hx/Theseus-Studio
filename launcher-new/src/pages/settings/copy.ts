@@ -291,6 +291,11 @@ export const settingCopy: Record<string, SettingCopy> = {
     description: 'Uses VarIableWeather 0.2.2 (includes rain fix) and syncs with the F10 menu. The legacy built-in weather fix stays in Advanced.',
     tag: 'Synced',
   },
+  leonidaCue: {
+    label: 'LeonidaCue subtitle enhancement',
+    description: 'Enables radio, TV, and ambient subtitles via the bundled LeonidaCue + VISE runtime, synced with the F10 menu. Press = in game to open its settings panel.',
+    tag: 'Synced',
+  },
   rain_fix: {
     label: 'Rain fix override (F10)',
     description: 'The in-game F10 override is active. Reset it to use Rain fix above.',

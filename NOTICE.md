@@ -227,3 +227,9 @@ and listed in licenses\THIRD-PARTY.txt. The Visual C++ runtime is not included (
 - `crates/bogdy-shader/src/emit/partial_wave_tests.rs`: Adapted from lanjak's LarpCity #5459 tests via lucasreis1, bogdy-rdna #51.
 - `crates/bogdy-ultrawide/CREDITS.txt`: VODKA's ultrawide support (launcher: Graphics > Ultrawide, or BOGDY_ULTRAWIDE=1)
 - `shaders/replace/0aa7934094794dbf.compute.hlsl`: Adapted from iws322112, LarpCity #183 via lucasreis1, bogdy-rdna #51.
+
+## v2.4.3 Additions
+
+- **HUD-less capture & XeSS-FG UI composition improvements** (`crates/bogdy-gpu/src/hudless.rs`, `xefg.rs`, `host.rs`): selectively adapted from larpcity PR #2422 (`@CJWLai-poem`, `GPL-3.0-or-later`), including `Arc<ID3D12Resource>` lifetime reservation, `UI_MODE_AUTO`, and dynamic per-frame `xefgSwapChainSetUiCompositionState` toggling with retry and `reset_history`.
+- **LeonidaCue v0.8.55** (`https://github.com/HuafengWuuuuu/LeonidaCue`, `MIT` License): optional radio, TV, and ambient subtitle enhancement (`plugins/LeonidaAudioBridge.asi`, `plugins/LeonidaCue/*`, `scripts/diagnostic.luau`, `licenses/LeonidaCue-LICENSE.txt`). Includes Noto Sans SC font (`OFL-1.1`) and MinHook (`licenses/MinHook-LICENSE.txt`).
+- **VISE v0.9.5 minimal runtime** (`https://github.com/letilav0/VISE`, `MIT` License): bundled minimally without VISE's `ViceHook.dll` bridge or `vise-menu.asi` to power LeonidaCue (`vise_core.dll`, `xinput1_4.dll`, `plugins/vise-luau.asi`, `profiles/*`, `vise.ini`, `licenses/VISE.txt`). Includes Luau (`MIT`, `licenses/Luau.txt`).
