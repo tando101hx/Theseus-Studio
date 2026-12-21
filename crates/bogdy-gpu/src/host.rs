@@ -3772,6 +3772,8 @@ pub(crate) struct HostList {
     /// What the title's list holds that this host list does not show, as
     /// [`Repeat`] bits; set when a submission takes it ([`HostList::mark`]).
     repeat: std::sync::atomic::AtomicU8,
+    /// The pre-UI hudless copy recorded by this list (`crate::hudless`), taken at submission.
+    hudless: std::sync::atomic::AtomicU64,
     /// With [`fill_late`]: fills of this submission done on the card, in its
     /// prelude: the scratch chunk and the offset in it, the host copy and
     /// the offset in its buffer, the bytes.
@@ -10445,6 +10447,7 @@ impl Host {
                 rt_write: std::sync::atomic::AtomicBool::new(false),
                 rt_write_epoch: AtomicU64::new(0),
                 repeat: std::sync::atomic::AtomicU8::new(0),
+                hudless: std::sync::atomic::AtomicU64::new(0),
                 card_fills: Mutex::default(),
                 card_declared: Mutex::default(),
                 card_closed: Mutex::default(),
@@ -14029,6 +14032,7 @@ impl Host {
                 // leave are the textures' from here.
                 list.layouts_submitted();
                 lists.push(Some((*list.list).clone()));
+                crate::hudless::submitted(list.take_hudless());
             }
             if send_title_list && can_append_prelude(unique && fold_barriers, write_mark, separate) && list.pending_close() {
                 title_tail = Some(*list);
@@ -15193,6 +15197,7 @@ impl HostList {
         self.rt_read.store(false, Ordering::Relaxed);
         self.rt_write.store(false, Ordering::Relaxed);
         self.repeat.store(0, Ordering::Relaxed);
+        self.hudless.store(0, Ordering::Relaxed);
         if dirty & DIRTY_CARD_CONSTANTS != 0 {
             // Every submission of the list has run: return slabs to the global
             // spare pool so idle command lists pin zero `Pool::Bind` VRAM.
@@ -15879,6 +15884,21 @@ impl HostList {
     pub(crate) fn mark(&self, repeat: Repeat) {
         let bits = u8::from(repeat.syncs) | (u8::from(repeat.again) << 1) | (u8::from(repeat.worked) << 2);
         self.repeat.store(bits, Ordering::Relaxed);
+    }
+
+    /// Records the pre-UI hudless copy id captured on this list (`crate::hudless`).
+    pub(crate) fn mark_hudless(&self, id: u64) {
+        self.hudless.store(id, Ordering::Relaxed);
+    }
+
+    /// The pre-UI hudless copy id recorded on this list, if any.
+    pub(crate) fn hudless(&self) -> u64 {
+        self.hudless.load(Ordering::Relaxed)
+    }
+
+    /// Returns and clears the pre-UI hudless copy id recorded on this list.
+    pub(crate) fn take_hudless(&self) -> u64 {
+        self.hudless.swap(0, Ordering::Relaxed)
     }
 
     /// What [`HostList::mark`] was told.
@@ -17943,7 +17963,7 @@ impl Host {
 
 /// The swap chain formats a presented texture can be copied into: its own
 /// family's.
-fn swap_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
+pub(crate) fn swap_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
     Some(match format.0 {
         27..=32 => DXGI_FORMAT_R8G8B8A8_UNORM,
         87 | 90 | 91 => DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -18895,8 +18915,22 @@ impl Host {
                 }
             }
         }
+        // Pre-UI HUD-less copy captured right before the title's interface
+        // composite draw (`crate::hudless`). Always consumed here on the
+        // title's raw presented texture so no copy leaks into a later frame.
+        let raw_shown_tex = &shown.texture;
+        let pre_ui_hudless = crate::hudless::presented(raw_shown_tex).filter(|h| {
+            over.is_empty() && !crate::hudless::disabled() && {
+                // SAFETY: live resource created with swap_format matching `texture`.
+                let d = unsafe { h.GetDesc() };
+                d.Width as u32 == width && d.Height == height
+            }
+        });
         // Select one scene for generation, both warp paths, readbacks and direct
         // presentation. The title keeps its unmodified image and temporal history.
+        // Note: when `pre_ui_hudless` is present (single-plane Series X mode),
+        // feed the clean pre-UI texture directly to XeSS FG so HUD elements
+        // are excluded from interpolation even if NR/color filter ran on `shown`.
         let enhanced = crate::dlss::nr::present(self, shown, size, format);
         let corrected = p.filter.present(self, enhanced.as_deref().unwrap_or(shown), size, format);
         let selected = corrected.or(enhanced);
@@ -18971,6 +19005,8 @@ impl Host {
             // XeFG must see the same exposed scene as the real frame, before UI.
             // Keep the source untouched. Restore both resources even if the PSO fails.
             let mut ev_source = None;
+            let ev_input_tex = pre_ui_hudless.as_ref().unwrap_or(texture);
+            let ev_from_pre_ui = pre_ui_hudless.is_some();
             if xefg_ev_needed(xefg, crate::planes::exposure_active(), read_now, crate::framewarp::active())
                 && !p.ev_failed
             {
@@ -18979,16 +19015,25 @@ impl Host {
                     p.ev_failed = p.ev_scene.is_none();
                 }
                 if let Some(scene) = p.ev_scene.as_ref() {
-                    let (enter, leave) = crate::barriers::bracket(shown, crate::barriers::ACCESS_SHADER_RESOURCE);
-                    crate::barriers::record_textures(list, &enter);
+                    if ev_from_pre_ui {
+                        list.ResourceBarrier(&[transition(ev_input_tex, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)]);
+                    } else {
+                        let (enter, _) = crate::barriers::bracket(shown, crate::barriers::ACCESS_SHADER_RESOURCE);
+                        crate::barriers::record_textures(list, &enter);
+                    }
                     list.ResourceBarrier(&[transition(scene, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET)]);
-                    let ok = crate::planes::record(self, list, scene, size, format, texture, format, crate::planes::Layer::Scene);
+                    let ok = crate::planes::record(self, list, scene, size, format, ev_input_tex, format, crate::planes::Layer::Scene);
                     list.ResourceBarrier(&[transition(scene, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
-                    crate::barriers::record_textures(list, &leave);
+                    if ev_from_pre_ui {
+                        list.ResourceBarrier(&[transition(ev_input_tex, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST)]);
+                    } else {
+                        let (_, leave) = crate::barriers::bracket(shown, crate::barriers::ACCESS_SHADER_RESOURCE);
+                        crate::barriers::record_textures(list, &leave);
+                    }
                     copy.hold(Box::new(scene.clone()));
                     if ok {
                         static LOG: std::sync::Once = std::sync::Once::new();
-                        LOG.call_once(|| tracing::info!(width, height, "NightFix EV: shared XeFG HUDless exposure active"));
+                        LOG.call_once(|| tracing::info!(width, height, pre_ui = ev_from_pre_ui, "NightFix EV: shared XeFG HUDless exposure active"));
                         ev_source = Some(scene);
                     } else {
                         p.ev_failed = true;
@@ -19025,24 +19070,34 @@ impl Host {
                 && !xefg
                 && !crate::framewarp::active();
             let exposed_draw = exposed && sl_warped.is_none() && direct_warped.is_none();
-            let copy_src = ev_source.or(sl_warped.as_ref()).or(direct_warped.as_ref()).unwrap_or(texture);
-            let reads = if exposed_draw {
+            let copy_src = if ev_from_pre_ui {
+                sl_warped.as_ref().or(direct_warped.as_ref()).unwrap_or(texture)
+            } else {
+                ev_source.or(sl_warped.as_ref()).or(direct_warped.as_ref()).unwrap_or(texture)
+            };
+            let reads = if exposed_draw || (ev_from_pre_ui && ev_source.is_some()) {
                 crate::barriers::ACCESS_SHADER_RESOURCE
             } else {
                 crate::barriers::ACCESS_COPY_SOURCE
             };
-            let (mut read, mut unread) = if ev_source.is_some() {
+            let (mut read, mut unread) = if ev_source.is_some() && !ev_from_pre_ui {
                 (Vec::new(), Vec::new())
             } else {
                 crate::barriers::bracket(shown, reads)
             };
+            // We also have `over` planes if drawn, whose `unread` barriers were
+            // pushed after `shown`'s in `read`/`unread`. Keep only `over`'s on
+            // the cold fallback so `shown` isn't transitioned out of SRV twice.
+            let shown_unread_len = unread.len();
             for plane in &over {
                 let (there, from) = crate::barriers::bracket(plane.0, crate::barriers::ACCESS_SHADER_RESOURCE);
                 read.extend(there);
                 unread.extend(from);
             }
             crate::barriers::record_textures(list, &read);
-            if exposed_draw {
+            if exposed_draw || (ev_from_pre_ui && ev_source.is_some()) {
+                // `ev_from_pre_ui`: `ev_source` holds exposed pre-UI for XeSS FG,
+                // so the visible back buffer must still carry the final HUD + exposure.
                 to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
                 let ok = crate::planes::record(self, list, &back, size, format, texture, format, crate::planes::Layer::Scene);
                 if !ok {
@@ -19054,6 +19109,7 @@ impl Host {
                     to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
                     list.CopyResource(&back, copy_src);
                     crate::barriers::record_textures(list, &from_copy);
+                    unread.drain(..shown_unread_len);
                 }
             } else {
                 to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -19063,8 +19119,26 @@ impl Host {
                 copy.hold(Box::new(w.clone()));
             }
             if xefg {
-                if let Some(inputs) = crate::xefg::tag(list, ev_source.unwrap_or(texture), D3D12_RESOURCE_STATE_COPY_SOURCE, [width, height]) {
-                    copy.hold(Box::new(inputs));
+                if let Some(ref pre_ui) = pre_ui_hudless
+                    && ev_source.is_none()
+                {
+                    // Single-plane mode without EV pass: tag the clean pre-UI
+                    // capture directly (keeping the final HUD-containing frame
+                    // in `back` so XeSS-FG interpolates the world cleanly and
+                    // composites UI from the backbuffer without ghosting).
+                    list.ResourceBarrier(&[transition(pre_ui, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)]);
+                    if let Some(inputs) = crate::xefg::tag(list, pre_ui, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, [width, height]) {
+                        copy.hold(Box::new(inputs));
+                    }
+                    list.ResourceBarrier(&[transition(pre_ui, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST)]);
+                    copy.hold(Box::new(pre_ui.clone()));
+                } else {
+                    if let Some(ref pre_ui) = pre_ui_hudless {
+                        copy.hold(Box::new(pre_ui.clone()));
+                    }
+                    if let Some(inputs) = crate::xefg::tag(list, ev_source.unwrap_or(texture), D3D12_RESOURCE_STATE_COPY_SOURCE, [width, height]) {
+                        copy.hold(Box::new(inputs));
+                    }
                 }
             }
             if drawn {

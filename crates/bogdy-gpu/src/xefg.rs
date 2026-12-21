@@ -35,7 +35,9 @@ const RES_HUDLESS_COLOR: u32 = 0;
 const RES_DEPTH: u32 = 1;
 const RES_MOTION_VECTOR: u32 = 2;
 const RV_ONLY_NOW: u32 = 1;
+const UI_MODE_NONE: u32 = 1;
 const UI_MODE_BACKBUFFER_HUDLESS: u32 = 4;
+const UI_COMPOSITION_ENABLED: u32 = 1;
 const LOG_WARNING: u32 = 2;
 const XELL_SIMULATION_START: u32 = 0;
 const XELL_SIMULATION_END: u32 = 1;
@@ -149,6 +151,7 @@ struct Api {
     properties: unsafe extern "C" fn(Handle, *mut Properties) -> i32,
     set_interpolated: unsafe extern "C" fn(Handle, u32) -> i32,
     set_enabled: unsafe extern "C" fn(Handle, u32) -> i32,
+    set_ui_composition: unsafe extern "C" fn(Handle, u32) -> i32,
     tag_resource: unsafe extern "C" fn(Handle, *mut c_void, u32, *const ResourceData) -> i32,
     tag_constants: unsafe extern "C" fn(Handle, u32, *const FrameConstants) -> i32,
     set_present_id: unsafe extern "C" fn(Handle, u32) -> i32,
@@ -354,6 +357,7 @@ fn load() -> Result<Api, String> {
         properties: f!(fg, c"xefgSwapChainGetProperties"),
         set_interpolated: f!(fg, c"xefgSwapChainSetNumInterpolatedFrames"),
         set_enabled: f!(fg, c"xefgSwapChainSetEnabled"),
+        set_ui_composition: f!(fg, c"xefgSwapChainSetUiCompositionState"),
         tag_resource: f!(fg, c"xefgSwapChainD3D12TagFrameResource"),
         tag_constants: f!(fg, c"xefgSwapChainTagFrameConstants"),
         set_present_id: f!(fg, c"xefgSwapChainSetPresentId"),
@@ -573,6 +577,7 @@ fn build(
     }
     let generation = Owned(fg, api.destroy);
     let flags = INIT_INVERTED_DEPTH;
+    let ui_mode = select_ui_mode(crate::hudless::disabled());
     let params = InitParams {
         application_swap_chain: null_mut(),
         init_flags: flags,
@@ -586,7 +591,7 @@ fn build(
         temp_texture_heap: null_mut(),
         texture_heap_offset: 0,
         pipeline_library: null_mut(),
-        ui_mode: UI_MODE_BACKBUFFER_HUDLESS,
+        ui_mode,
     };
     let mut chain = null_mut();
     // SAFETY: live handles; the description, factory and queue outlive the call.
@@ -596,6 +601,17 @@ fn build(
         }
         checked("latency binding", (api.set_latency)(fg, xell))?;
         checked("initialization", (api.init_from_desc)(fg, hwnd, desc, null(), queue.as_raw(), factory.as_raw(), &params))?;
+        // Intel XeSS-FG disables UI composition by default (interpolates UI).
+        // Enable it explicitly by default so HUD, minimap, text, and overlays
+        // are excluded from interpolation (`BOGDY_FG_HUDLESS=0` turns it off).
+        if !crate::hudless::disabled() {
+            match checked("UI composition", (api.set_ui_composition)(fg, UI_COMPOSITION_ENABLED)) {
+                Ok(()) => tracing::info!(ui_mode, "XeSS frame generation: UI composition enabled (HUD exclusion ON by default)"),
+                Err(why) => tracing::warn!(why, "XeSS frame generation: could not enable UI composition"),
+            }
+        } else {
+            tracing::info!("XeSS frame generation: UI composition disabled (BOGDY_FG_HUDLESS=0)");
+        }
         checked("proxy fetch", (api.swap_chain_ptr)(fg, &IDXGISwapChain4::IID, &mut chain))?;
     }
     if chain.is_null() {
@@ -778,6 +794,14 @@ pub(crate) fn tag(
     r.retune_reset = false;
     set_enabled(api, r, true);
     Some([input.depth, input.vectors])
+}
+
+fn select_ui_mode(hudless_disabled: bool) -> u32 {
+    if hudless_disabled {
+        UI_MODE_NONE
+    } else {
+        UI_MODE_BACKBUFFER_HUDLESS
+    }
 }
 
 /// Prefer `xepacing`'s measured burst render time whenever active (`> 0.0`);
@@ -1034,5 +1058,11 @@ mod tests {
         assert_eq!(choose_frame_render_time(0.0, false, false, 30.0), 0.0);
         assert_eq!(choose_frame_render_time(0.0, true, true, 30.0), 16.667);
         assert_eq!(choose_frame_render_time(0.0, true, false, 300.0), 200.0);
+    }
+
+    #[test]
+    fn ui_mode_excludes_hud_by_default() {
+        assert_eq!(select_ui_mode(false), UI_MODE_BACKBUFFER_HUDLESS);
+        assert_eq!(select_ui_mode(true), UI_MODE_NONE);
     }
 }

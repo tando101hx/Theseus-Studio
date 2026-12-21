@@ -64,6 +64,11 @@ V2.4 fork ports (GPL-3.0, adapted and renamed):
   measured `frame_render_time`, live F10 multiplier switching). Adapted to `BOGDY_XESS_MFG_UNLOCK` /
   `BOGDY_XESS_FG_PACING`. Ported there from HJY-hajiyang/VDL-FSR (GPL-3.0), after OptiScaler / AMD-NR's XeFGUnlock
   and XeFGPacing (Coldwood1026, GPL-3.0).
+- VGLALALA/vodka-rdna (commit `cc81af5`) and JaxeMaster/Jaxe (`hudless.rs`, GPL-3.0-or-later): default-on HUD-less
+  capture for single-plane presentation (`crates/bogdy-gpu/src/hudless.rs`, pre-`INTERFACE_COMPOSITE` copy ring
+  tagged as `RES_HUDLESS_COLOR`, controlled by `BOGDY_FG_HUDLESS` / `BOGDY_FG_HUDLESS_TRACKED`), paired with
+  explicit `xefgSwapChainSetUiCompositionState(ENABLED)` in `crates/bogdy-gpu/src/xefg.rs` so Intel XeSS-FG
+  excludes the UI plane from interpolation by default.
 
 V2.4 larp ports (LarpCity/larp, GPL-3.0, adapted and renamed):
 - 5bbbfdb6 (#6659, RussianSanta12): yield, not park, on streaming-pool refusal streaks (BOGDY_REFUSAL_PARK=1: old).

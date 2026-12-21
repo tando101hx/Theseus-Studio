@@ -46,6 +46,7 @@ mod refill;
 mod sparse;
 pub mod cardmem;
 mod hostmem;
+mod hudless;
 mod poolheap;
 mod ownedslab;
 mod directslab;
