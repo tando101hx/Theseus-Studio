@@ -637,7 +637,7 @@ test('frame generation disclaimers render in the right inspector instead of inli
 
   values.frame_generator = 'xess'
   s.showRow(makeRow())
-  assert.match(info.innerHTML, /Intel XeSS Frame Generation runs at 2× on NVIDIA\/AMD GPUs/)
+  assert.match(info.innerHTML, /Intel XeSS supports native 2×\/3×\/4× frame generation in-engine/)
 
   values.frame_generator = 'dlss'
   s.selectedFrameGenProvider = () => 'unlocker'

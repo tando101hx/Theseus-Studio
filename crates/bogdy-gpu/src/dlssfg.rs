@@ -317,14 +317,15 @@ fn unavailable_status(why: &str) -> String {
 pub fn status() -> String {
     if crate::xefg::presents() {
         let cap_note = match crate::xefg::capped() {
-            Some((req, cap)) => format!(" ({req}x requested; Intel caps XeSS FG at {cap}x on non-Intel GPUs — 3x/4x require Intel Arc)"),
+            Some((req, cap)) => format!(" ({req}x requested; Intel caps XeSS FG at {cap}x on this card)"),
             None => String::new(),
         };
+        let tail = if ASKED_GENERATOR.load(Relaxed) == 3 { "" } else { " Restart the game to change the generator." };
         return match crate::xefg::status() {
             Some((version, shown)) => {
-                format!("Intel XeSS {version} {shown}x generates (chosen at startup){cap_note}; these entries count in a run without it.")
+                format!("Intel XeSS {version} {shown}x generates{cap_note}; the count applies at once.{tail}")
             }
-            None => format!("Intel XeSS frame generation is on (chosen at startup){cap_note}, waiting for the upscaler's frames; these entries count in a run without it."),
+            None => format!("Intel XeSS frame generation is on{cap_note}, waiting for the upscaler's frames; the count applies at once.{tail}"),
         };
     }
     let asked = asked();

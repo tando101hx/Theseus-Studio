@@ -57,6 +57,13 @@ V2.4 fork ports (GPL-3.0, adapted and renamed):
 - MrEikka/jaxe 7f9a303 (v2026.12.13.1, GPL-3.0-or-later): "all remaining" mip, slice and plane ranges clamped;
   BOGDY_MESH_WAVE32; BOGDY_BARRIER_FENCE=precise (`analyze_barrier_uav_fences`, upstream #5513) in
   `crates/bogdy-shader/src/emit/lower.rs`.
+- VGLALALA/vodka-rdna (GPL-3.0, v1.4.1-pre.2, 20b03d5): native in-engine XeSS multi-frame generation —
+  `crates/bogdy-gpu/src/xeunlock.rs` (five in-memory byte patches unlocking `libxess_fg.dll` 1.3.1.78 up to 4x) and
+  `crates/bogdy-gpu/src/xepacing.rs` (present/scheduler/deadline thunk redirection and measured render time fed to
+  Intel's scheduler above 2x), plus the matching `crates/bogdy-gpu/src/xefg.rs` changes (unlock/install at load,
+  measured `frame_render_time`, live F10 multiplier switching). Adapted to `BOGDY_XESS_MFG_UNLOCK` /
+  `BOGDY_XESS_FG_PACING`. Ported there from HJY-hajiyang/VDL-FSR (GPL-3.0), after OptiScaler / AMD-NR's XeFGUnlock
+  and XeFGPacing (Coldwood1026, GPL-3.0).
 
 V2.4 larp ports (LarpCity/larp, GPL-3.0, adapted and renamed):
 - 5bbbfdb6 (#6659, RussianSanta12): yield, not park, on streaming-pool refusal streaks (BOGDY_REFUSAL_PARK=1: old).

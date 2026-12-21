@@ -235,10 +235,18 @@ pub(crate) fn reserves_latency() -> bool {
 
 /// The frames shown to each of the title's while XeSS FG generates now (0: not generating).
 static SHOWN_EACH: AtomicU32 = AtomicU32::new(0);
-/// The highest multiplier Intel's SDK offers on this GPU (2x on NVIDIA/AMD),
-/// whatever was asked for, so the overlay, F10 and logs can explain a higher
-/// one. 0 until the swap chain is made.
+/// The highest multiplier Intel's SDK offers on this GPU (2x on NVIDIA/AMD,
+/// 4x once `xeunlock` lifts the cap on `libxess_fg.dll` 1.3.1.78), whatever was
+/// asked for, so the overlay, F10 and logs can explain a higher one. 0 until
+/// the swap chain is made.
 static MOST: AtomicU32 = AtomicU32::new(0);
+/// Requested multiplier and active capped multiplier while XeSS FG is held
+/// below the asked rate (`CAPPED_TO == 0` when uncapped).
+static CAPPED_REQ: AtomicU32 = AtomicU32::new(0);
+static CAPPED_TO: AtomicU32 = AtomicU32::new(0);
+/// Interpolated frames the provider accepts after the unlock (3 = 4x); 0 when
+/// the unlock did not apply.
+static UNLOCKED: AtomicU32 = AtomicU32::new(0);
 static GENERATED: AtomicU64 = AtomicU64::new(0);
 
 /// For the overlay: XeSS FG's version and the multiplier while it generates.
@@ -248,10 +256,15 @@ pub(crate) fn status() -> Option<(String, u32)> {
     (each > 1).then(|| (VERSION.get().cloned().unwrap_or_default(), each))
 }
 
-/// If XeSS FG was clamped below the requested multiplier (Intel caps non-Intel
-/// GPUs at 2x), returns `(requested, active)`.
+/// If XeSS FG is clamped below the requested multiplier (e.g. when `xeunlock`
+/// did not apply), returns `(requested, active)`.
 pub(crate) fn capped() -> Option<(u32, u32)> {
     if !presents() { return None; }
+    let cap = CAPPED_TO.load(Relaxed);
+    if cap > 0 {
+        let req = CAPPED_REQ.load(Relaxed);
+        return (req > cap).then_some((req, cap));
+    }
     held_to(asked(), most())
 }
 
@@ -297,6 +310,23 @@ fn load() -> Result<Api, String> {
     };
     let xell = open("libxell.dll")?;
     let fg = open("libxess_fg.dll")?;
+    // Native XeSS multi-frame: before any context is made, lift Intel's cap on
+    // this GPU up to 4x when XeSS is asked for, so F10 can switch 2x, 3x and
+    // 4x live. Only the known provider build (1.3.1.78) is patched; any other
+    // keeps Intel's cap. `BOGDY_XESS_MFG_UNLOCK=0` turns it off.
+    if asked() > 0 && crate::xeunlock::enabled() {
+        const MOST_UNLOCKED: u32 = 3;
+        match crate::xeunlock::apply(fg, MOST_UNLOCKED) {
+            Ok(build) => {
+                UNLOCKED.store(MOST_UNLOCKED, Relaxed);
+                tracing::info!(%build, most = MOST_UNLOCKED + 1, "XeSS frame generation: unlocked for more than one generated frame");
+                // The library paces only one generated frame itself: above 2x
+                // the rest would arrive in a clump.
+                crate::xepacing::install(fg);
+            }
+            Err(why) => tracing::warn!(%why, "XeSS frame generation: not unlocked past Intel's cap"),
+        }
+    }
     let find = |m, name: &CStr| -> Result<usize, String> {
         // SAFETY: a loaded module and a terminated name.
         unsafe { GetProcAddress(m, name.as_ptr().cast()) }.map(|f| f as usize).ok_or_else(|| format!("no {}", name.to_string_lossy()))
@@ -369,9 +399,22 @@ struct Running {
     flags: u32,
     enabled: bool,
     tagged: bool,
+    /// The multiplier last handed to Intel's swap chain (2 to 4; one it refused
+    /// is not asked again).
+    multiplier: u32,
+    /// The most interpolated frames the library takes (its own or unlocked).
+    max_interpolated: u32,
+    /// The multiplier was just changed: the next tagged frame resets history.
+    retune_reset: bool,
+    /// The settings menu's multiplier at startup (`dlssfg::asked_xess_multiplier`,
+    /// 0: off) and whether it has changed since (`follows_live`): from then on
+    /// F10's count is followed live.
+    live_at_start: u32,
+    follows_live: bool,
     /// The frame id last given to `xellSleep`.
     slept: Option<u32>,
-    /// Theseus 2.0: `BOGDY_XEFG_ENHANCED=1`: measured frame time for pacing (1.x enhanced XeSS FG).
+    /// Theseus 2.0: `BOGDY_XEFG_ENHANCED=1`: measured frame time for pacing
+    /// (used only when `xepacing` has not yet measured a burst).
     enhanced: bool,
     last_tag: Option<std::time::Instant>,
     meter: Meter,
@@ -563,27 +606,59 @@ fn build(
     let mut props = Properties::default();
     // SAFETY: a live FG context and room for the answer.
     checked("properties", unsafe { (api.properties)(fg, &mut props) })?;
-    let interpolated = (asked() - 1).min(props.max_supported_interpolations);
+    let max_interpolated = props.max_supported_interpolations.max(UNLOCKED.load(Relaxed));
+    let interpolated = (asked() - 1).min(max_interpolated);
     if interpolated == 0 {
         return Err("no supported interpolation count".into());
     }
-    // SAFETY: the count is within the reported range.
+    // SAFETY: the count is within the reported or unlocked range.
     checked("interpolation count", unsafe { (api.set_interpolated)(fg, interpolated) })?;
     let swap_chain = proxy.cast().map_err(|e| format!("proxy cast: {e}"))?;
-    let most = props.max_supported_interpolations.saturating_add(1);
+    let most = max_interpolated.saturating_add(1);
+    let actual = interpolated.saturating_add(1);
+    if asked() > most {
+        CAPPED_REQ.store(asked(), Relaxed);
+        CAPPED_TO.store(actual, Relaxed);
+        tracing::warn!(
+            asked = asked(),
+            most,
+            "XeSS frame generation: requested {}x, but Intel libxess_fg caps it at {}x (the unlock takes only 1.3.1.78); running at {}x",
+            asked(),
+            most,
+            actual,
+        );
+    } else {
+        CAPPED_REQ.store(0, Relaxed);
+        CAPPED_TO.store(0, Relaxed);
+    }
     tracing::info!(
         version = VERSION.get().map_or("?", String::as_str),
         asked = asked(),
         most,
-        multiplier = interpolated.saturating_add(1),
+        multiplier = actual,
+        unlocked = UNLOCKED.load(Relaxed) > 1,
         "XeSS frame generation: its swap chain presents"
     );
-    // Theseus 2.0: `BOGDY_XEFG_ENHANCED=1` restores 1.x "XeSS 增强" pacing (measured frame time).
+    // Theseus 2.0: `BOGDY_XEFG_ENHANCED=1` provides fallback wall-clock frame
+    // time when `xepacing` has not measured a burst (e.g. at 2x).
     let enhanced = matches!(std::env::var("BOGDY_XEFG_ENHANCED").as_deref(), Ok("1" | "on" | "true"));
     tracing::info!(enhanced, "XeSS frame generation: enhanced pacing (BOGDY_XEFG_ENHANCED)");
     let running = Running {
-        fg: generation.transfer(), xell: latency.transfer(), id: 0, flags, enabled: false,
-        tagged: false, slept: None, enhanced, last_tag: None, meter: Meter::new(),
+        fg: generation.transfer(),
+        xell: latency.transfer(),
+        id: 0,
+        flags,
+        enabled: false,
+        tagged: false,
+        multiplier: actual,
+        max_interpolated,
+        retune_reset: false,
+        live_at_start: crate::dlssfg::asked_xess_multiplier(),
+        follows_live: false,
+        slept: None,
+        enhanced,
+        last_tag: None,
+        meter: Meter::new(),
     };
     Ok((swap_chain, running, most))
 }
@@ -631,6 +706,14 @@ pub(crate) fn tag(
         set_enabled(api, r, false);
         return None;
     };
+    // The menu's count (F10) applies at once: Off pauses generation, 2x to 4x
+    // is handed to Intel's swap chain within the most it takes.
+    let want_mult = live_multiplier(asked(), r.live_at_start, crate::dlssfg::asked_xess_multiplier(), &mut r.follows_live);
+    if want_mult == 0 {
+        set_enabled(api, r, false);
+        return None;
+    }
+    retune(api, r, want_mult);
     let want = (if input.depth_inverted { INIT_INVERTED_DEPTH } else { 0 })
         | (if input.vectors_jittered { INIT_JITTERED_MV } else { 0 })
         | (if input.vectors_at_output { INIT_HIGH_RES_MV } else { 0 });
@@ -654,14 +737,18 @@ pub(crate) fn tag(
     let (view, projection) = input.camera.map_or((IDENTITY, IDENTITY), |(v, p)| (flat(v), flat(p)));
     let now = std::time::Instant::now();
     let delta = r.last_tag.replace(now).map_or(16.667, |then| now.duration_since(then).as_secs_f32() * 1000.0);
+    let reset = input.reset || !r.enabled || r.retune_reset;
     let constants = FrameConstants {
         view,
         projection,
         jitter: input.jitter,
         motion_scale: input.vectors_scale,
-        reset_history: u32::from(input.reset || !r.enabled),
-        frame_render_time: if !r.enhanced { 0.0 } else if input.reset || !r.enabled { 16.667 } else { delta.clamp(1.0, 200.0) },
+        reset_history: u32::from(reset),
+        // Prefer xepacing's measured render time once it has seen whole frames
+        // so wall-clock delta never fights the provider scheduler above 2x.
+        frame_render_time: choose_frame_render_time(crate::xepacing::render_time_ms(), r.enhanced, reset, delta),
     };
+    crate::xepacing::note_fed_frame_time(f64::from(constants.frame_render_time));
     let raw = list.as_raw();
     // SAFETY: a live context and an open list; the resources live until the list has run (the frame's copies are
     // kept by the next frame's dispatch only after this present).
@@ -688,8 +775,75 @@ pub(crate) fn tag(
         return Some([input.depth, input.vectors]);
     }
     r.tagged = true;
+    r.retune_reset = false;
     set_enabled(api, r, true);
     Some([input.depth, input.vectors])
+}
+
+/// Prefer `xepacing`'s measured burst render time whenever active (`> 0.0`);
+/// otherwise keep `BOGDY_XEFG_ENHANCED` wall-clock pacing as fallback (0.0 lets
+/// Intel's library measure it).
+fn choose_frame_render_time(paced_ms: f64, enhanced: bool, reset: bool, delta_ms: f32) -> f32 {
+    if paced_ms > 0.0 {
+        paced_ms as f32
+    } else if !enhanced {
+        0.0
+    } else if reset {
+        16.667
+    } else {
+        delta_ms.clamp(1.0, 200.0)
+    }
+}
+
+/// The multiplier XeSS generates at by the settings menu's multiplier `live`
+/// (0: off), `started` being the multiplier Intel's swap chain was made with
+/// and `start` the menu's multiplier then. Until the menu's value first changes
+/// it is not followed: a run given `BOGDY_XESS_FG` with the menu off still
+/// generates; from then on (`follows`), Off pauses it (0) and any other
+/// multiplier is handed to Intel's swap chain.
+fn live_multiplier(started: u32, start: u32, live: u32, follows: &mut bool) -> u32 {
+    *follows |= live != start;
+    if !*follows {
+        started
+    } else if live < 2 {
+        0
+    } else {
+        live.min(4)
+    }
+}
+
+/// Hands the multiplier `want` (2 to 4) to Intel's swap chain when it is not
+/// the one it runs at, within the most it takes; generation pauses for the
+/// change and the next tagged frame starts the history over.
+fn retune(api: &Api, r: &mut Running, want: u32) {
+    let interpolated = want.saturating_sub(1).clamp(1, r.max_interpolated.max(1));
+    let multiplier = interpolated + 1;
+    if want > multiplier {
+        CAPPED_REQ.store(want, Relaxed);
+        CAPPED_TO.store(multiplier, Relaxed);
+    } else {
+        CAPPED_REQ.store(0, Relaxed);
+        CAPPED_TO.store(0, Relaxed);
+    }
+    if multiplier == r.multiplier {
+        return;
+    }
+    set_enabled(api, r, false);
+    // SAFETY: a live context. Intel's library may switch its model here: only
+    // call when the requested multiplier actually changes.
+    let code = unsafe { (api.set_interpolated)(r.fg, interpolated) };
+    if code == SUCCESS {
+        tracing::info!(asked = want, multiplier, from = r.multiplier, "XeSS frame generation: multiplier changed in game");
+        r.multiplier = multiplier;
+        r.retune_reset = true;
+    } else {
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if !SAID.swap(true, Relaxed) {
+            tracing::warn!(code, asked = want, kept = r.multiplier, "XeSS frame generation: the multiplier could not be changed; the running one is kept (said once)");
+        }
+        // Not asked again each frame: what it runs at stands until the menu changes.
+        r.multiplier = multiplier;
+    }
 }
 
 fn claim_sleep(slept: &mut Option<u32>, id: u32) -> bool {
@@ -855,5 +1009,30 @@ mod tests {
             assert_eq!(*held_order(), expected);
             held_order().clear();
         }
+    }
+
+    #[test]
+    fn live_multiplier_waits_for_first_menu_change_then_follows() {
+        let mut follows = false;
+        // Forced via BOGDY_XESS_FG=3 while menu starts at off (0): keeps 3 until changed.
+        assert_eq!(live_multiplier(3, 0, 0, &mut follows), 3);
+        assert!(!follows);
+        // Menu changes to 4x: follows live from now on.
+        assert_eq!(live_multiplier(3, 0, 4, &mut follows), 4);
+        assert!(follows);
+        // Menu turns off (0) or 1: pauses generation.
+        assert_eq!(live_multiplier(3, 0, 0, &mut follows), 0);
+        // Menu clamps values above 4x.
+        assert_eq!(live_multiplier(3, 0, 6, &mut follows), 4);
+    }
+
+    #[test]
+    fn xepacing_render_time_takes_precedence_over_enhanced_delta() {
+        assert_eq!(choose_frame_render_time(28.5, true, false, 99.0), 28.5);
+        assert_eq!(choose_frame_render_time(28.5, true, true, 99.0), 28.5);
+        assert_eq!(choose_frame_render_time(28.5, false, false, 99.0), 28.5);
+        assert_eq!(choose_frame_render_time(0.0, false, false, 30.0), 0.0);
+        assert_eq!(choose_frame_render_time(0.0, true, true, 30.0), 16.667);
+        assert_eq!(choose_frame_render_time(0.0, true, false, 300.0), 200.0);
     }
 }

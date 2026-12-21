@@ -225,7 +225,7 @@ function frameGeneratorNotes(key: string): { info: string[]; warn: string[] } {
   if (gen === 'fsr' || (!isNvidiaGpu() && gen === 'default')) {
     info.push(t('FSR Frame Generation supports 2× only.'))
   } else if (gen === 'xess') {
-    info.push(t('3×/4× uses XeSS-Multi (OptiScaler + MFG-Unlocker). If AMD 3×/4× feels uneven, check the release notes for Gmx_DriverFramePacingMaxGenFrames.'))
+    info.push(t('Intel XeSS supports native 2×/3×/4× frame generation in-engine with live F10 multiplier switching (requires xess\\libxess_fg.dll 1.3.1.78 and libxell.dll; 3× recommended on 16GB VRAM).'))
   } else {
     const provider = selectedFrameGenProvider()
     if (provider === 'unlocker' && settingCopy.useMfgUnlocker?.description) {

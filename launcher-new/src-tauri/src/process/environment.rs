@@ -237,51 +237,9 @@ fn build_for_adapter(
         display,
         nvidia_arch,
     } = adapter;
-    // Theseus 2.0: XeSS 3x/4x multi-frame generation runs the copy of the engine in
-    // XeSS-Multi (OptiScaler winmm proxy + Theseus-3x.ini / Theseus-4x.ini).
-    let mut xess_multi: Option<std::path::PathBuf> = None;
-    let mut xess_config: Option<Config> = None;
-    if kind == Kind::Play && cfg!(windows) {
-        let values = settings::load(&config.paths.data_dir).unwrap_or_default();
-        let generator = values.get("frame_generator").map(String::as_str).unwrap_or("");
-        let multiplier = values.get("frame_generation").map(String::as_str).unwrap_or("");
-        if generator == "xess" && matches!(multiplier, "3x" | "4x") {
-            let folder = root.join("XeSS-Multi");
-            let mult = &multiplier[..1];
-            let ini_name = format!("Theseus-{mult}x.ini");
-            let needed: Vec<(String, std::path::PathBuf)> = vec![
-                ("Theseus-Engine.exe".to_owned(), folder.join("Theseus-Engine.exe")),
-                ("winmm.dll".to_owned(), folder.join("winmm.dll")),
-                ("OptiScaler/plugins/MFGUnlocker.asi".to_owned(), folder.join("OptiScaler").join("plugins").join("MFGUnlocker.asi")),
-                (ini_name.clone(), folder.join(&ini_name)),
-            ];
-            let mut missing = None;
-            for (name, path) in &needed {
-                if !path.exists() { missing = Some((*name).to_owned()); break }
-            }
-            if let Some(name) = missing {
-                anyhow::bail!(
-                    "XeSS-Multi 3x/4x component missing: {name} (expected under {}). Restore the XeSS-Multi folder from the full Theseus release archive, or switch Frame Generation to 2x / FSR.",
-                    folder.display()
-                );
-            }
-            // Apply the chosen multiplier: OptiScaler reads OptiScaler.ini, so copy
-            // Theseus-3x.ini / Theseus-4x.ini over it whenever they differ.
-            let target = folder.join("OptiScaler.ini");
-            if let Ok(wanted) = fs::read(folder.join(&ini_name)) {
-                let same = fs::read(&target).map(|cur| cur == wanted).unwrap_or(false);
-                if !same {
-                    let _ = fs::write(&target, &wanted);
-                }
-            }
-            let mut c = config.clone();
-            c.paths.engine_exe = folder.join("Theseus-Engine.exe");
-            xess_multi = Some(folder);
-            xess_config = Some(c);
-        }
-    }
-    let config = xess_config.as_ref().unwrap_or(config);
-    let root = xess_multi.as_deref().unwrap_or(root);
+    // Native in-engine XeSS 2x/3x/4x runs directly in Theseus-Engine.exe via
+    // libxess_fg.dll 1.3.1.78 + libxell.dll (xeunlock + xepacing); no XeSS-Multi
+    // OptiScaler proxy routing is needed.
     let paths = &config.paths;
     config::validate_runner_target(&paths.engine_exe)?;
     if let Some(reason) = crate::cpu::incompatibility(&paths.engine_exe) {
@@ -494,10 +452,6 @@ fn build_for_adapter(
             child.env(NATIVE_MODS_OVERRIDE, "1");
         } else if let Ok(Some(dir)) = crate::mods::extra_dir(config) {
             child.env("BOGDY_MODS_DIR", dir);
-        } else if let Some(folder) = &xess_multi {
-            // Keep the launcher's own mods folder visible inside the XeSS-Multi engine.
-            let mods = folder.parent().map(|p| p.join("mods")).filter(|p| p.is_dir());
-            if let Some(mods) = mods { child.env("BOGDY_MODS_DIR", mods); }
         }
     }
     if let Some(bias) = launch.mip_bias {
@@ -579,14 +533,10 @@ fn build_for_adapter(
     if !launch.async_compute {
         child.env("BOGDY_ASYNC_COMPUTE", "0");
     }
-    let vw_root = xess_multi
-        .as_deref()
-        .and_then(Path::parent)
-        .unwrap_or(root);
     let has_var_weather = if kind == Kind::Play && !launch.disable_native_mods {
-        let active = config::variable_weather_paths(vw_root, &paths.mods_dir).is_some();
+        let active = config::variable_weather_paths(root, &paths.mods_dir).is_some();
         if active && write {
-            let _ = config::sync_variable_weather_ini(vw_root, &paths.mods_dir, launch.weather_fix);
+            let _ = config::sync_variable_weather_ini(root, &paths.mods_dir, launch.weather_fix);
         }
         active
     } else {
@@ -669,14 +619,14 @@ fn build_for_adapter(
     if matches!(launch.ds_touchpad.as_str(), "map" | "split" | "off") {
         child.env("BOGDY_DS_TOUCHPAD", &launch.ds_touchpad);
     }
-    // Theseus 2.4: Keep `BOGDY_XEFG_ENHANCED` off by default for XeSS-Multi 3x/4x so CPU
-    // wall-clock frame_render_time spikes do not fight MFGUnlocker's flip_queue pacer.
-    // On native 2x (direct libxess_fg.dll), keep enhanced pacing when requested or unset.
+    // Theseus 2.4.1: Native XeSS 3x/4x uses in-engine xepacing (measured burst
+    // render time), so keep `BOGDY_XEFG_ENHANCED` off above 2x. At 2x, keep
+    // enhanced pacing as fallback (xepacing always wins whenever active).
     {
         let values = settings::load(&paths.data_dir).unwrap_or_default();
         let generator = values.get("frame_generator").map(String::as_str).unwrap_or("");
         let mult = values.get("frame_generation").map(String::as_str).unwrap_or("");
-        if generator == "xess" && mult == "2x" && xess_multi.is_none() {
+        if generator == "xess" && mult == "2x" {
             child.env("BOGDY_XEFG_ENHANCED", "1");
         } else {
             child.env_remove("BOGDY_XEFG_ENHANCED");

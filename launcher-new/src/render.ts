@@ -145,7 +145,7 @@ function selectedRuntimes() {
 
 function frameGenerationOptions(): SegmentedOption[] {
   const gen = settingValue('frame_generator')
-  // Theseus 2.0: XeSS 3×/4× via XeSS-Multi works on any GPU; only FSR is 2× only.
+  // Theseus 2.4.1: Native in-engine XeSS 2×/3×/4× runs on any GPU; only FSR is 2× only.
   const fsrOnly2x = gen === 'fsr' || (!isNvidiaGpu() && gen === 'default')
   if (!fsrOnly2x) return segmentedTitleControls.frame_generation
   const reason = 'FSR Frame Generation supports 2× only.'

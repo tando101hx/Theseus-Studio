@@ -76,6 +76,11 @@ pub mod ffx;
 pub mod fsr;
 pub mod xess;
 pub mod xefg;
+// Native XeSS multi-frame (see NOTICE.md): 4x unlock for libxess_fg 1.3.1.78 and
+// pacing of generated frames above 2x. `BOGDY_XESS_MFG_UNLOCK=0` /
+// `BOGDY_XESS_FG_PACING=0` turn them off.
+mod xeunlock;
+mod xepacing;
 mod fsrfg;
 pub mod capture;
 pub mod console;

@@ -929,18 +929,54 @@ fn zh_pattern(text: &str) -> Option<String> {
             return Some(format!("DLSS {cfg}x 已配置，近期平均 {avg}x。{extra}"));
         }
     }
-    // "Intel XeSS 2.0 2x generates ..." keep the technical tail translated by table if any.
+    // "Intel XeSS 1.3.1 4x generates (<cap>); the count applies at once.[ Restart the game to change the generator.]"
     if let Some(rest) = text.strip_prefix("Intel XeSS ")
-        && let Some((version, tail)) = rest.split_once("x generates")
+        && let Some((ver_mult, tail)) = rest.split_once("x generates")
     {
-        let tail = tail.split_once(';').map_or(tail, |(_, _)| tail);
-        let _ = tail;
-        return Some(format!("Intel XeSS {version}x 正在生成（启动时已选定）。"));
+        let cap_note = tail
+            .split_once(';')
+            .map(|(note, _)| note)
+            .unwrap_or("")
+            .trim();
+        let cap_zh = if let Some(inner) = cap_note.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+            if let Some((req, after)) = inner.split_once("x requested; Intel caps XeSS FG at ") {
+                let cap = after.split_once('x').map_or(after, |(c, _)| c);
+                format!("（已请求 {req}x；此显卡上 Intel 将 XeSS 帧生成限制为 {cap}x）")
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        };
+        let restart = if text.ends_with("Restart the game to change the generator.") {
+            " 重启游戏后可切换生成器。"
+        } else {
+            ""
+        };
+        return Some(format!("Intel XeSS {ver_mult}x 正在生成{cap_zh}；倍数即时生效。{restart}"));
     }
-    if let Some(rest) = text.strip_prefix("Intel XeSS frame generation is on (chosen at startup)")
-    {
-        let _ = rest;
-        return Some("Intel XeSS 帧生成已开启（启动时已选定），等待超分画面。".to_owned());
+    if let Some(rest) = text.strip_prefix("Intel XeSS frame generation is on") {
+        let cap_note = rest
+            .split_once(", waiting")
+            .map(|(note, _)| note)
+            .unwrap_or("")
+            .trim();
+        let cap_zh = if let Some(inner) = cap_note.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+            if let Some((req, after)) = inner.split_once("x requested; Intel caps XeSS FG at ") {
+                let cap = after.split_once('x').map_or(after, |(c, _)| c);
+                format!("（已请求 {req}x；此显卡上 Intel 将 XeSS 帧生成限制为 {cap}x）")
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        };
+        let restart = if text.ends_with("Restart the game to change the generator.") {
+            " 重启游戏后可切换生成器。"
+        } else {
+            ""
+        };
+        return Some(format!("Intel XeSS 帧生成已开启{cap_zh}，等待超分画面；倍数即时生效。{restart}"));
     }
     if let Some(rest) = text.strip_prefix("FSR generates ")
         && let Some((count, tail)) = rest.split_once(" to each frame (")

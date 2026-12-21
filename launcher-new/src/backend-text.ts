@@ -79,10 +79,6 @@ export function backendText(source: string): string {
   if (missingShaders) {
     return t('Missing shader-replace folder next to Theseus-Engine.exe. Extract the full Theseus-win64.zip archive (including shader-replace) into one folder.') + ' (' + missingShaders[1] + ')'
   }
-  const missingXess = /^XeSS-Multi 3x\/4x component missing: (.+) \(expected under (.+)\)\. Restore the XeSS-Multi folder from the full Theseus release archive, or switch Frame Generation to 2x \/ FSR\.$/.exec(source)
-  if (missingXess) {
-    return t('XeSS-Multi 3×/4× component missing: {0} (expected under {1}). Restore the XeSS-Multi folder from the full Theseus release archive, or switch Frame Generation to 2× / FSR.', missingXess[1], missingXess[2])
-  }
   const singleKey = /^([A-Za-z0-9_]+) accepts only one key\. Remove extra bindings before saving\.$/.exec(source)
   if (singleKey) return t('{0}: {1}', singleKey[1], t('Keep only one key for this action.'))
   if (/^Could not read a valid header from .*\. Check the game folder and verify the executable\.$/.test(source)) {
