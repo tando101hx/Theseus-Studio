@@ -461,6 +461,11 @@ pub(crate) fn amd_host() -> bool {
     is_amd()
 }
 
+/// Use the selected adapter only. Unknown devices keep the title's raster state.
+pub(crate) fn is_rdna3() -> bool {
+    policy().family == GpuFamily::Rdna3
+}
+
 /// Whether the host adapter is an AMD RDNA 4 GPU (RX 9070 / 9060 series).
 pub(crate) fn is_rdna4() -> bool {
     policy().family == GpuFamily::Rdna4
