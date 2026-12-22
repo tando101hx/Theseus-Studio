@@ -287,8 +287,8 @@ export const settingCopy: Record<string, SettingCopy> = {
   },
   first_person_fov: { label: 'First-person field of view' },
   weatherFix: {
-    label: 'Weather & rain fix (VarIableWeather 0.2.2)',
-    description: 'Uses VarIableWeather 0.2.2 (includes rain fix) and syncs with the F10 menu. The legacy built-in weather fix stays in Advanced.',
+    label: 'Weather & seasons (DynamicWeatherSeasons 0.8.1)',
+    description: 'Uses DynamicWeatherSeasons 0.8.1 defaulted to Vanilla Seasons (native forecast schedule), synced with F10. Press F12 or R1+Left in game for the weather menu.',
     tag: 'Synced',
   },
   leonidaCue: {
@@ -350,7 +350,7 @@ export const settingCopy: Record<string, SettingCopy> = {
   asyncCompute: {
     label: 'Async compute',
     description:
-      'Runs some GPU work in parallel for a higher frame rate. Turn off if the graphics driver crashes.',
+      'Runs some GPU work in parallel for a higher frame rate. Automatically defaults off on AMD RX 9000 (RDNA 4) GPUs; turn off if the graphics driver crashes.',
     impact: { GPU: 2 },
   },
   subrenderWorkers: {

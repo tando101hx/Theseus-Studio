@@ -288,8 +288,8 @@ options! {
         "dark_edges" => row("Dark screen edges",
             "Darkens the borders of the picture. If the edges look blocky with this off, turn it back on."),
         "heat_haze" => row("Heat haze", "Shimmer above hot roads and engines."),
-        "variable_weather" => row("VarIableWeather 0.2.2",
-            "Dynamic weather and rain fix mod (VarIableWeather.ini). Synced with launcher."),
+        "variable_weather" => row("DynamicWeatherSeasons 0.8.1",
+            "Vanilla Seasons dynamic weather & forecast mod (F12 or R1+Left menu). Synced with launcher."),
         "leonida_cue" => row("LeonidaCue subtitles",
             "Radio, TV and ambient subtitle enhancement (requires VISE runtime). Synced with launcher."),
     }

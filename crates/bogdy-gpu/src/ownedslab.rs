@@ -542,6 +542,18 @@ fn trim_idle<H>(slabs: &Mutex<Slabs<H>>, idle: impl Fn(u64) -> bool) {
     drop(gone);
 }
 
+const LOW_RAM_BYTES: u64 = 2 << 30;
+
+fn sweep_window(over_target: bool, tight_budget: bool, low_ram: bool) -> Option<(u64, u64)> {
+    if over_target || low_ram {
+        Some((2_000, 60))
+    } else if tight_budget {
+        Some((10_000, 300))
+    } else {
+        None
+    }
+}
+
 /// Called by the once-per-second host sweep. External resource references
 /// still retain their heap through poolheap::hold or their slot tag.
 pub(crate) fn sweep() {
@@ -549,18 +561,31 @@ pub(crate) fn sweep() {
         return;
     }
     let Some(f) = crate::cardmem::figures().filter(|f| f.budget != 0) else { return };
-    let (ms, frames) = if f.used > f.target() {
-        (2_000, 60)
-    } else if crate::cardmem::tight_budget() {
-        (10_000, 300)
-    } else {
-        return;
-    };
+    let over_target = f.used > f.target();
+    let tight = crate::cardmem::tight_budget();
+    let low_ram = !over_target
+        && !tight
+        && crate::host::available_physical_ram().is_some_and(|avail| avail < LOW_RAM_BYTES);
+    let Some((ms, frames)) = sweep_window(over_target, tight, low_ram) else { return };
     let idle = |stamp| crate::host::long_ago(stamp, ms, frames);
     if reuse_enabled() {
         REUSE_SLABS.sweep(|stamp| f.over_budget() || idle(stamp));
     } else {
         trim_idle(&SLABS, idle);
+    }
+}
+
+#[cfg(test)]
+mod sweep_window_tests {
+    use super::sweep_window;
+
+    #[test]
+    fn sweeps_idle_slabs_on_low_ram_even_under_vram_target() {
+        assert_eq!(sweep_window(false, false, false), None);
+        assert_eq!(sweep_window(false, true, false), Some((10_000, 300)));
+        assert_eq!(sweep_window(false, false, true), Some((2_000, 60)));
+        assert_eq!(sweep_window(true, false, false), Some((2_000, 60)));
+        assert_eq!(sweep_window(true, true, true), Some((2_000, 60)));
     }
 }
 

@@ -536,7 +536,17 @@ fn build_for_adapter(
     if kind == Kind::Play && write {
         let _ = config::sync_leonida_cue_enabled(root, launch.leonida_cue && !launch.disable_native_mods);
     }
-    let has_var_weather = if kind == Kind::Play && !launch.disable_native_mods {
+    let has_dws = if kind == Kind::Play && !launch.disable_native_mods {
+        let active = config::dynamic_weather_paths(root, &paths.mods_dir).is_some();
+        if active && write {
+            let _ = config::sync_dynamic_weather_enabled(root, &paths.mods_dir, launch.weather_fix);
+            let _ = config::sync_variable_weather_ini(root, &paths.mods_dir, false);
+        }
+        active
+    } else {
+        false
+    };
+    let has_var_weather = if !has_dws && kind == Kind::Play && !launch.disable_native_mods {
         let active = config::variable_weather_paths(root, &paths.mods_dir).is_some();
         if active && write {
             let _ = config::sync_variable_weather_ini(root, &paths.mods_dir, launch.weather_fix);
@@ -545,12 +555,21 @@ fn build_for_adapter(
     } else {
         false
     };
-    if has_var_weather && launch.weather_fix {
-        // Mutual exclusion: VarIableWeather 0.2.2 replaces both legacy built-in
+    if has_dws && launch.weather_fix {
+        // Mutual exclusion: DynamicWeatherSeasons replaces the built-in weather
+        // hook while enabled; Rain Fix can stay on or off per DWS docs.
+        child.env_remove("BOGDY_WEATHER_FIX");
+        if launch.rain_fix {
+            child.env("BOGDY_RAIN_FIX", "1");
+        } else {
+            child.env_remove("BOGDY_RAIN_FIX");
+        }
+    } else if has_var_weather && launch.weather_fix {
+        // Mutual exclusion: legacy VarIableWeather replaces both built-in
         // weather and rain hooks while enabled.
         child.env_remove("BOGDY_WEATHER_FIX");
         child.env_remove("BOGDY_RAIN_FIX");
-    } else if has_var_weather {
+    } else if has_dws || has_var_weather {
         child.env_remove("BOGDY_WEATHER_FIX");
         if launch.rain_fix {
             child.env("BOGDY_RAIN_FIX", "1");

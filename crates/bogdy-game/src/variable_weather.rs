@@ -1,12 +1,10 @@
-//! Shared helper for the external `VarIableWeather 0.2.2` mod INI
-//! (`mods/VarIableWeather.ini`, `[weather] enabled = 0|1`).
+//! Shared helper for the external weather mods:
+//! - `DynamicWeatherSeasons.asi` (`mods/DynamicWeatherSeasons.asi` ↔ `mods/.disabled/DynamicWeatherSeasons.asi`)
+//! - legacy fallback `VarIableWeather.dll` (`mods/VarIableWeather.ini`, `[weather] enabled = 0|1`).
 
 use std::path::{Path, PathBuf};
 
-/// Resolves `(dll_path, ini_path)` for `VarIableWeather.dll` using
-/// `BOGDY_MODS_DIR` first (when set, matching `apps/bogdy/src/mods.rs`), then
-/// `mods/` beside the running executable.
-pub fn paths() -> Option<(PathBuf, PathBuf)> {
+fn mod_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(dir) = std::env::var_os("BOGDY_MODS_DIR").filter(|v| !v.is_empty()) {
         dirs.push(PathBuf::from(dir));
@@ -19,7 +17,41 @@ pub fn paths() -> Option<(PathBuf, PathBuf)> {
             dirs.push(dir);
         }
     }
-    for dir in dirs {
+    dirs
+}
+
+/// Resolves `(enabled_path, disabled_path)` for `DynamicWeatherSeasons.asi`
+/// when it is present in either `mods/` or `mods/.disabled/`.
+pub fn dws_paths() -> Option<(PathBuf, PathBuf)> {
+    for dir in mod_dirs() {
+        let on = dir.join("DynamicWeatherSeasons.asi");
+        let off = dir.join(".disabled").join("DynamicWeatherSeasons.asi");
+        if on.is_file() || off.is_file() {
+            return Some((on, off));
+        }
+    }
+    None
+}
+
+/// Returns `true` if `DynamicWeatherSeasons.asi` is installed (active or parked).
+pub fn is_dws() -> bool {
+    dws_paths().is_some()
+}
+
+/// Resolves `(dll_path, ini_path)` for `VarIableWeather.dll` using
+/// `BOGDY_MODS_DIR` first (when set, matching `apps/bogdy/src/mods.rs`), then
+/// `mods/` beside the running executable.
+pub fn paths() -> Option<(PathBuf, PathBuf)> {
+    if let Some((on, off)) = dws_paths() {
+        let active = if on.is_file() { on } else { off };
+        let ini = active
+            .parent()
+            .and_then(|p| if p.file_name().is_some_and(|n| n == ".disabled") { p.parent() } else { Some(p) })
+            .map(|dir| dir.join("DynamicWeatherSeasons.ini"))
+            .unwrap_or_else(|| PathBuf::from("DynamicWeatherSeasons.ini"));
+        return Some((active, ini));
+    }
+    for dir in mod_dirs() {
         let dll = dir.join("VarIableWeather.dll");
         if dll.is_file() {
             return Some((dll, dir.join("VarIableWeather.ini")));
@@ -120,10 +152,18 @@ pub fn set_enabled_text(text: &str, enabled: bool) -> String {
     out
 }
 
-/// Returns `Some(enabled)` when `VarIableWeather.dll` is installed in the mods
-/// directory, or `None` when it is absent. If the DLL exists without an INI,
-/// the mod defaults to enabled.
+/// Returns `Some(enabled)` when `DynamicWeatherSeasons.asi` or legacy
+/// `VarIableWeather.dll` is installed in the mods directory, or `None` when absent.
 pub fn read_enabled() -> Option<bool> {
+    if let Some((on, off)) = dws_paths() {
+        return if on.is_file() {
+            Some(true)
+        } else if off.is_file() {
+            Some(false)
+        } else {
+            None
+        };
+    }
     let (_dll, ini) = paths()?;
     read_enabled_at(&ini)
 }
@@ -137,17 +177,32 @@ pub fn read_enabled_at(ini: &Path) -> Option<bool> {
     }
 }
 
-/// Returns `true` only when `VarIableWeather.dll` is present and enabled.
+/// Returns `true` only when `DynamicWeatherSeasons.asi` or legacy
+/// `VarIableWeather.dll` is present and enabled.
 pub fn is_active() -> bool {
     read_enabled() == Some(true)
 }
 
-/// Atomically writes `[weather] enabled = 0|1` into `mods/VarIableWeather.ini`.
+/// Enables or disables the active weather mod: moves `DynamicWeatherSeasons.asi`
+/// between `mods/` and `mods/.disabled/`, or updates legacy `VarIableWeather.ini`.
 pub fn write_enabled(enabled: bool) -> std::io::Result<()> {
+    if let Some((on, off)) = dws_paths() {
+        let (src, dst) = if enabled { (&off, &on) } else { (&on, &off) };
+        if dst.is_file() {
+            if src.is_file() {
+                let _ = std::fs::remove_file(src);
+            }
+            return Ok(());
+        }
+        if let Some(parent) = dst.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        return std::fs::rename(src, dst);
+    }
     let Some((_dll, ini)) = paths() else {
         return Err(std::io::Error::new(
             std::io::ErrorKind::NotFound,
-            "VarIableWeather.dll not found in mods directory",
+            "No weather mod found in mods directory",
         ));
     };
     write_enabled_at(&ini, enabled)

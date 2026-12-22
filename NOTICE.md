@@ -69,6 +69,12 @@ V2.4 fork ports (GPL-3.0, adapted and renamed):
   tagged as `RES_HUDLESS_COLOR`, controlled by `BOGDY_FG_HUDLESS` / `BOGDY_FG_HUDLESS_TRACKED`), paired with
   explicit `xefgSwapChainSetUiCompositionState(ENABLED)` in `crates/bogdy-gpu/src/xefg.rs` so Intel XeSS-FG
   excludes the UI plane from interpolation by default.
+- kGierek/dynamic-weather-seasons 0.8.1 (GPL-3.0-or-later, https://github.com/kGierek/dynamic-weather-seasons):
+  bundled as `mods/DynamicWeatherSeasons.asi` (defaulting to `season_mode = vanilla seasons`, `rain_fix = on`,
+  `hurricanes = off`, hotkey `F12` / `R1+Left`, licenses in `licenses/DynamicWeatherSeasons/`). Based on
+  `sov87/larp-weather-fix` (GPL-3.0-or-later).
+- MrEikka/jaxe (GPL-3.0-or-later): RX 9070 XT benchmark reference motivating default-off `async_compute` on
+  AMD RDNA 4 (`crates/bogdy-gpu/src/queues.rs`, overridable via `BOGDY_ASYNC_COMPUTE=1`).
 
 V2.4 larp ports (LarpCity/larp, GPL-3.0, adapted and renamed):
 - 5bbbfdb6 (#6659, RussianSanta12): yield, not park, on streaming-pool refusal streaks (BOGDY_REFUSAL_PARK=1: old).

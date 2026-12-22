@@ -443,6 +443,11 @@ pub(crate) fn amd_host() -> bool {
     is_amd()
 }
 
+/// Whether the host adapter is an AMD RDNA 4 GPU (RX 9070 / 9060 series).
+pub(crate) fn is_rdna4() -> bool {
+    policy().family == GpuFamily::Rdna4
+}
+
 /// Theseus 2.0: AMD's PCI vendor id, for modules that compare against `card_vendor()`.
 pub(crate) fn amd_id() -> u32 {
     AMD

@@ -750,10 +750,16 @@ fn release(kind: Kind, released: Option<Heap>) {
     }
 }
 
+const LOW_RAM_BYTES: u64 = 2 << 30;
+
 fn card_spare_idle_ms(f: crate::cardmem::Figures, tight: bool) -> Option<u64> {
+    card_spare_idle_ms_with_ram(f, tight, false)
+}
+
+fn card_spare_idle_ms_with_ram(f: crate::cardmem::Figures, tight: bool, low_ram: bool) -> Option<u64> {
     if f.over_budget() {
         Some(OVER_BUDGET_IDLE_MS)
-    } else if tight && f.budget != 0 && f.used >= f.target() {
+    } else if (tight && f.budget != 0 && f.used >= f.target()) || low_ram {
         Some(SPARE_IDLE_MS)
     } else {
         None
@@ -766,12 +772,17 @@ fn trim_card_spare(growth: Growth, empty: bool, empty_since: Option<u64>, now: u
     empty && growth.allowed(now) && empty_since.is_some_and(|since| now.saturating_sub(since) >= idle_ms)
 }
 
-/// Releases cold, fully empty DEFAULT heaps under local memory pressure.
+/// Releases cold, fully empty DEFAULT heaps under local memory pressure
+/// (or when free physical RAM drops below 2 GiB so WDDM backing can shrink).
 /// The pool lock covers the age check and removal, so a racing allocation
 /// either gets the heap and clears its age or searches for another one.
 pub(crate) fn trim_idle_card_spare() {
     let Some(f) = crate::cardmem::figures() else { return };
-    let Some(idle_ms) = card_spare_idle_ms(f, crate::cardmem::tight_budget()) else { return };
+    let tight = crate::cardmem::tight_budget();
+    let base = card_spare_idle_ms(f, tight);
+    let low_ram = base.is_none()
+        && crate::host::available_physical_ram().is_some_and(|avail| avail < LOW_RAM_BYTES);
+    let Some(idle_ms) = base.or_else(|| card_spare_idle_ms_with_ram(f, tight, low_ram)) else { return };
     let now = crate::host::now_ms();
     let released = CARD_KINDS.map(|kind| {
         let mut pool = pool(kind);
@@ -1007,6 +1018,9 @@ mod tests {
             assert_eq!(card_spare_idle_ms(Figures { used: budget + 1, ..f }, tight), Some(OVER_BUDGET_IDLE_MS));
         }
         assert_eq!(card_spare_idle_ms(Figures { budget: 0, system: 0, used: 1 }, true), None);
+        let f = Figures { budget: 16 << 30, system: 16 << 30, used: 11 << 30 };
+        assert_eq!(card_spare_idle_ms_with_ram(f, false, false), None);
+        assert_eq!(card_spare_idle_ms_with_ram(f, false, true), Some(SPARE_IDLE_MS));
     }
 
     #[test]

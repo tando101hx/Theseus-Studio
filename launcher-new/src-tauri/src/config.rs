@@ -354,6 +354,53 @@ pub(crate) fn sync_leonida_cue_enabled(root: &Path, enabled: bool) -> Result<boo
     Ok(true)
 }
 
+/// Finds `(active, disabled)` paths for `DynamicWeatherSeasons.asi` relative to
+/// the launcher root (or custom `mods_dir` when set).
+pub(crate) fn dynamic_weather_paths(root: &Path, mods_dir: &Path) -> Option<(PathBuf, PathBuf)> {
+    let candidates = [mods_dir, &root.join("mods")];
+    for dir in candidates {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        let on = dir.join("DynamicWeatherSeasons.asi");
+        let off = dir.join(".disabled").join("DynamicWeatherSeasons.asi");
+        if on.is_file() || off.is_file() {
+            return Some((on, off));
+        }
+    }
+    None
+}
+
+pub(crate) fn read_dynamic_weather_enabled(root: &Path, mods_dir: &Path) -> Option<bool> {
+    let (on, off) = dynamic_weather_paths(root, mods_dir)?;
+    if on.is_file() {
+        Some(true)
+    } else if off.is_file() {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn sync_dynamic_weather_enabled(root: &Path, mods_dir: &Path, enabled: bool) -> Result<bool> {
+    let Some((on, off)) = dynamic_weather_paths(root, mods_dir) else {
+        return Ok(false);
+    };
+    let (src, dst) = if enabled { (&off, &on) } else { (&on, &off) };
+    if dst.is_file() {
+        if src.is_file() {
+            let _ = fs::remove_file(src);
+        }
+        return Ok(true);
+    }
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::rename(src, dst)
+        .with_context(|| format!("Moving {} to {}", src.display(), dst.display()))?;
+    Ok(true)
+}
+
 /// Finds `mods/VarIableWeather.dll` + `VarIableWeather.ini` relative to the
 /// launcher root (or custom `mods_dir` when set).
 pub(crate) fn variable_weather_paths(root: &Path, mods_dir: &Path) -> Option<(PathBuf, PathBuf)> {
@@ -556,7 +603,12 @@ impl Config {
                     config.launch.game_language = "auto".into();
                     dirty = true;
                 }
-                if let Some(vw_on) = read_variable_weather_enabled(base, &config.paths.mods_dir) {
+                if let Some(dws_on) = read_dynamic_weather_enabled(base, &config.paths.mods_dir) {
+                    if config.launch.weather_fix != dws_on {
+                        config.launch.weather_fix = dws_on;
+                        dirty = true;
+                    }
+                } else if let Some(vw_on) = read_variable_weather_enabled(base, &config.paths.mods_dir) {
                     if config.launch.weather_fix != vw_on {
                         config.launch.weather_fix = vw_on;
                         dirty = true;
@@ -589,7 +641,12 @@ impl Config {
         let mut bytes = serde_json::to_vec_pretty(saved)?;
         bytes.push(b'\n');
         settings::atomic_write(&base.join("launcher-config.json"), &bytes)?;
-        let _ = sync_variable_weather_ini(base, &self.paths.mods_dir, self.launch.weather_fix);
+        if dynamic_weather_paths(base, &self.paths.mods_dir).is_some() {
+            let _ = sync_dynamic_weather_enabled(base, &self.paths.mods_dir, self.launch.weather_fix);
+            let _ = sync_variable_weather_ini(base, &self.paths.mods_dir, false);
+        } else {
+            let _ = sync_variable_weather_ini(base, &self.paths.mods_dir, self.launch.weather_fix);
+        }
         let _ = sync_leonida_cue_enabled(base, self.launch.leonida_cue);
         Ok(())
     }

@@ -566,7 +566,7 @@ fn ours_status(def: &Setting) -> String {
         Target::RainFix => String::new(),
         Target::VariableWeather => match bogdy_game::variable_weather::read_enabled() {
             Some(_) => String::new(),
-            None => "VarIableWeather.dll not found in mods.".into(),
+            None => "DynamicWeatherSeasons.asi not found in mods.".into(),
         },
         Target::LeonidaCue => match bogdy_game::leonida_cue::read_enabled() {
             Some(_) => String::new(),
@@ -575,7 +575,7 @@ fn ours_status(def: &Setting) -> String {
         Target::Switch(bogdy_game::settings::Switch::WeatherFix)
             if bogdy_game::variable_weather::is_active() =>
         {
-            "Paused while VarIableWeather 0.2.2 is on.".into()
+            "Paused while DynamicWeatherSeasons is on.".into()
         }
         Target::Reflex => bogdy_gpu::reflex::status(),
         Target::FrameWarp | Target::FrameWarpReach => bogdy_gpu::framewarp::status(),

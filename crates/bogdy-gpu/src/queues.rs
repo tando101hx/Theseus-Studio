@@ -86,20 +86,52 @@ pub(crate) const COMPUTE: usize = 1;
 /// `D3D12_COMMAND_LIST_TYPE_COMPUTE` queue (with compute-typed allocators/lists
 /// and sanitized compute barriers) so compute work can overlap graphics on GPU.
 /// Disabled when `BOGDY_ONE_QUEUE=1`.
+fn async_compute_for(one: bool, raw: Option<&str>, rdna4: bool) -> bool {
+    if one {
+        return false;
+    }
+    match raw.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("1" | "on" | "true" | "yes") => true,
+        Some("0" | "off" | "false" | "no") => false,
+        // Default ON for most GPUs (benchmarked +14.2% city 1% lows, faster load).
+        // Default OFF on AMD RDNA 4 (RX 9000 series): MrEikka/jaxe RX 9070 XT
+        // measurements show async compute OFF faster (+8.2% FPS).
+        _ => !rdna4,
+    }
+}
+
 pub(crate) fn async_compute() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        // Default ON in BOGDY (benchmarked +14.2% city 1% lows, faster load); opt out via `BOGDY_ASYNC_COMPUTE=0`/`off`.
-        let on = !one()
-            && match std::env::var("BOGDY_ASYNC_COMPUTE").ok().as_deref().map(str::trim) {
-                Some("0" | "off" | "false" | "no" | "OFF" | "FALSE" | "NO") => false,
-                _ => true,
-            };
+        let one_q = one();
+        let raw = std::env::var("BOGDY_ASYNC_COMPUTE").ok();
+        let rdna4 = crate::vendor::is_rdna4();
+        let on = async_compute_for(one_q, raw.as_deref(), rdna4);
         if on {
-            tracing::info!("host queues: true async compute queue enabled (BOGDY_ASYNC_COMPUTE=1)");
+            tracing::info!("host queues: true async compute queue enabled (BOGDY_ASYNC_COMPUTE=0 turns it off)");
+        } else if !one_q && rdna4 && !matches!(raw.as_deref().map(str::trim), Some(s) if !s.is_empty() && !s.eq_ignore_ascii_case("auto")) {
+            tracing::info!("host queues: async compute queue disabled by default on AMD RDNA 4 (BOGDY_ASYNC_COMPUTE=1 forces it on)");
         }
         on
     })
+}
+
+#[cfg(test)]
+mod async_compute_tests {
+    use super::async_compute_for;
+
+    #[test]
+    fn defaults_off_on_rdna4_and_respects_explicit_overrides() {
+        assert!(!async_compute_for(true, Some("1"), false));
+        assert!(!async_compute_for(true, None, false));
+        assert!(async_compute_for(false, None, false));
+        assert!(!async_compute_for(false, None, true));
+        assert!(!async_compute_for(false, Some("auto"), true));
+        assert!(async_compute_for(false, Some("1"), true));
+        assert!(async_compute_for(false, Some("ON"), true));
+        assert!(!async_compute_for(false, Some("0"), false));
+        assert!(!async_compute_for(false, Some("off"), false));
+    }
 }
 
 /// The D3D12 command queue type for host queue [`COMPUTE`].

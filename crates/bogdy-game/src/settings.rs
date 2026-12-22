@@ -1169,11 +1169,11 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "variable_weather",
         page: Page::Picture,
-        label: "VarIableWeather 0.2.2",
-        about: "Dynamic weather and rain fix mod (VarIableWeather.ini). Synced with launcher.",
+        label: "DynamicWeatherSeasons 0.8.1",
+        about: "Vanilla Seasons dynamic weather & forecast mod (F12 or R1+Left menu). Synced with launcher.",
         target: Target::VariableWeather,
         choices: &[c("off", 0.0), c("on", 1.0)],
-        when: When::Start("VarIableWeather.dll reads VarIableWeather.ini once when it loads"),
+        when: When::Start("ViceHook loads DynamicWeatherSeasons.asi once when the game starts"),
         env: None,
     },
     Setting {
@@ -1361,7 +1361,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "weather_fix",
         page: Page::Picture,
         label: "Dynamic weather fix",
-        about: "Legacy built-in fix. Yields automatically while VarIableWeather 0.2.2 is on.",
+        about: "Legacy built-in fix. Yields automatically while DynamicWeatherSeasons is on.",
         target: Target::Switch(Switch::WeatherFix),
         choices: &[c("off", 0.0), c("on", 1.0)],
         when: When::Start("the title's code is patched for it once, before it runs"),
