@@ -114,7 +114,7 @@ function lowerTier(fit: ConfigFit) {
   const presets = graphicsPresets()
   const active = presets.findIndex(matchesPreset)
   const profile = activeConsoleProfile()
-  if (active < 0 && profile !== 'ps5-pro') return undefined // Custom: use granular trims.
+  if (active < 0 && profile !== 'ps5-pro' && profile !== 'ps5-pro-tuned') return undefined // Custom: use granular trims.
 
   const edit: GraphicsPreset = { launch: {}, settings: {} }
   const measure = () => evaluateConfigFit(state.hardware,
@@ -127,7 +127,7 @@ function lowerTier(fit: ConfigFit) {
     if (measure().verdict !== 'over') return edit
   }
   delete edit.settings.texture_detail
-  for (const id of profile === 'ps5-pro' ? ['series-x', 'series-s'] : profile === 'series-x' ? ['series-s'] : []) {
+  for (const id of profile === 'ps5-pro-tuned' || profile === 'ps5-pro' ? ['series-x', 'series-s'] : profile === 'series-x' ? ['series-s'] : []) {
     const profileEdit = consoleProfileEdit(id)
     Object.assign(edit.launch, profileEdit.launch)
     Object.assign(edit.settings, profileEdit.settings)

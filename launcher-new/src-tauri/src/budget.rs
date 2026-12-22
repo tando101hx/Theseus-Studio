@@ -72,7 +72,7 @@ fn measure(hw: &Hardware, config: &Config, values: &Values, observed: i64) -> Co
         nvidia_wine: nvidia && cfg!(target_os = "linux"),
     };
     let c = model.costs(&s, budget, adapter);
-    let x = opt.console == "series-x";
+    let x = matches!(opt.console.as_str(), "series-x" | "ps5-pro");
     let dlss = nvidia && matches!(s.upscaler.as_str(), "dlss" | "default");
     let mut segments = Vec::new();
     let mut add = |id, label_key, cost, kind| {

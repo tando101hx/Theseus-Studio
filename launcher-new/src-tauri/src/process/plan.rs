@@ -161,7 +161,7 @@ mod tests {
     #[test]
     fn prepare_uses_the_gameplay_console_in_every_mode() {
         let mut config = Config::default();
-        for console in ["series-s", "series-x"] {
+        for console in ["series-s", "series-x", "ps5-pro"] {
             config.launch.console = console.into();
             for mode in ["fast", "balanced", "full"] {
                 config.launch.prepare_mode = mode.into();

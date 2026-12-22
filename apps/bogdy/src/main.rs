@@ -293,6 +293,17 @@ enum Unimplemented {
 enum Console {
     SeriesX,
     SeriesS,
+    #[value(name = "ps5-pro")]
+    Ps5Pro,
+}
+
+impl Console {
+    fn model(self) -> bogdy_hle::console::Console {
+        match self {
+            Self::SeriesX | Self::Ps5Pro => bogdy_hle::console::Console::SeriesX,
+            Self::SeriesS => bogdy_hle::console::Console::SeriesS,
+        }
+    }
 }
 
 fn main() -> Result<()> {

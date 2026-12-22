@@ -84,7 +84,7 @@ function measure(hw: Hardware | undefined, launch: LaunchOptions, values: Values
   if (launch.cardBudget && launch.cardBudget > 0) budget = Math.min(launch.cardBudget, budget)
   const tier = budget < m.split ? 0 : 1
   const s = signatureFields(hw, launch, values)
-  const x = s.console === 'series-x'
+  const x = s.console === 'series-x' || s.console === 'ps5-pro'
   const nvidia = hw?.vendorId === 0x10de || ['turing', 'ampere', 'ada', 'blackwell'].includes(arch)
   const amd = hw?.vendorId === 0x1002 || arch.startsWith('rdna')
   const enabled = s.upscaler !== 'off'
@@ -124,7 +124,7 @@ function measure(hw: Hardware | undefined, launch: LaunchOptions, values: Values
     estimate += cost
     segments.push({ id, labelKey, gb: cost / 1024, kind })
   }
-  add('console', x ? 'Series X' : 'Series S', base, 'base')
+  add('console', s.console === 'ps5-pro' ? 'PS5 Pro (native RT)' : x ? 'Series X' : 'Series S', base, 'base')
   if (s.proDetail) add('proDetail', 'PS5 Pro detail', m.pro[tier], 'base')
   add('resolution', 'Resolution', output, 'base')
   add('upscaler_mode', 'Upscaler mode', internal, 'feature')

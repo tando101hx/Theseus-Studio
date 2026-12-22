@@ -76,18 +76,23 @@ const proDetail: Values = {
 // Adapted from recompdev/tequila v0.3.0 (49973e7, GPL-3.0) and LMB v0.6.3.
 // Only the console selector owns these detail overrides.
 export function activeConsoleProfile() {
+  if (state.config.launch.console === 'ps5-pro') return 'ps5-pro'
   if (state.config.launch.console !== 'series-x') return 'series-s'
-  // Pro is stored as Series X plus overrides, with no separate profile ID.
+  const saved = settingValue('console_profile')
+  if (saved === 'ps5-pro-tuned' || saved === 'series-x') return saved
+  // Pro (tuned RT) is stored as Series X plus overrides.
   // A majority distinguishes a customized Pro from isolated Series X tweaks.
   const entries = Object.entries(proDetail)
   const matches = entries.filter(([key, value]) => settingValue(key) === value)
-  return matches.length > entries.length / 2 ? 'ps5-pro' : 'series-x'
+  return matches.length > entries.length / 2 ? 'ps5-pro-tuned' : 'series-x'
 }
 
 export function consoleProfileEdit(id: string): GraphicsPreset {
-  const pro = id === 'ps5-pro'
-  if (!pro && activeConsoleProfile() !== 'ps5-pro') {
-    return { launch: { console: id }, settings: {} }
+  const tuned = id === 'ps5-pro-tuned'
+  const nativePro = id === 'ps5-pro'
+  const wasTuned = activeConsoleProfile() === 'ps5-pro-tuned'
+  if (!tuned && !wasTuned && !nativePro) {
+    return { launch: { console: id }, settings: { console_profile: id } }
   }
   const nvidia = isNvidiaGpu()
   const dlss = nvidia && ['default', 'dlss'].includes(settingValue('upscaler'))
@@ -96,13 +101,14 @@ export function consoleProfileEdit(id: string): GraphicsPreset {
     ray_reconstruction: nvidia ? 'on' : 'default',
     reflex: nvidia ? 'boost' : 'default',
   }
-  if (!pro) {
+  if (!tuned) {
     for (const [key, value] of Object.entries(settings)) {
       if (settingValue(key) !== value) delete settings[key]
       else settings[key] = key === 'reflex' && dlss ? 'on' : 'default'
     }
   }
-  return { launch: { console: pro ? 'series-x' : id }, settings }
+  settings.console_profile = id
+  return { launch: { console: tuned ? 'series-x' : id }, settings }
 }
 
 export function presetOverrides() {
@@ -155,7 +161,7 @@ export function matchesPreset({ settings }: GraphicsPreset): boolean {
 
 export function needsMoreVram(id: string): boolean {
   const bytes = state.hardware?.vramBytes
-  return id === 'ps5-pro' && bytes != null && bytes > 0 && bytes < 11.5 * 2 ** 30
+  return (id === 'ps5-pro' || id === 'ps5-pro-tuned') && bytes != null && bytes > 0 && bytes < 11.5 * 2 ** 30
 }
 
 export function applyPreset({ launch, settings }: GraphicsPreset, label?: string): void {
@@ -214,7 +220,7 @@ export function applyWithUndo(edit: GraphicsPreset, label: string, tier?: string
 }
 
 export function applyConsoleProfile(id: string): void {
-  if (!['series-s', 'series-x', 'ps5-pro'].includes(id)) return
+  if (!['series-s', 'series-x', 'ps5-pro-tuned', 'ps5-pro'].includes(id)) return
   applyWithUndo(consoleProfileEdit(id), t('Console profile'))
 }
 
@@ -233,8 +239,8 @@ export function undoGraphicsPreset(): void {
 }
 
 export function experimentalOverrides(): string[] {
-  // A Pro profile can have extra overrides. Keep its curated detail intact.
-  const pro = activeConsoleProfile() === 'ps5-pro'
+  // A tuned Pro profile can have extra overrides. Keep its curated detail intact.
+  const pro = activeConsoleProfile() === 'ps5-pro-tuned'
   return [...state.definitions.values()]
     .filter(({ advanced, key }) => advanced && settingValue(key) !== 'default' && !(pro && settingValue(key) === proDetail[key]))
     .map(def => def.key)

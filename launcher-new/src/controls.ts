@@ -84,12 +84,13 @@ export const launchFields: LaunchFieldMeta[] = [
   {
     key: 'console',
     label: 'Console profile',
-    description: 'Series S saves VRAM. Series X adds detail. PS5 Pro maxes visuals (12 GB+ VRAM).',
+    description: 'Series S saves VRAM. Series X adds detail. PS5 Pro (tuned RT) applies 47 detail overrides on Series X. PS5 Pro (native RT) selects the built-in 0xCAFE_BABE ray-tracing preset (12 GB+ VRAM).',
     control: 'segmented',
     choices: [
       ['series-s', 'Series S'],
       ['series-x', 'Series X'],
-      ['ps5-pro', 'PS5 Pro'],
+      ['ps5-pro-tuned', 'PS5 Pro (tuned RT)'],
+      ['ps5-pro', 'PS5 Pro (native RT)'],
     ],
   },
   {
@@ -1007,7 +1008,7 @@ const autoSizes = [
 export function outputSize(profile: string, resolution: string, display?: Display, ultrawide = false): string {
   if (resolution !== 'default') return resolution
   const { displayWidth: width, displayHeight: height } = display ?? {}
-  const x = profile === 'series-x'
+  const x = profile === 'series-x' || profile === 'ps5-pro'
   if (width == null || height == null) return x ? '3840x2160' : '1920x1080'
   if (ultrawide && width >= 640 && width <= 7680 && height >= 360 && height <= 4320) return `${width}x${height}`
   const cap = x ? 3840 * 2400 : 2560 * 1440
@@ -1028,7 +1029,7 @@ export function fitBadges(key: string, launch: LaunchOptions, display?: Display)
     case 'frame_warp': return ['Experimental']
     case 'dlssPreset': return ['M', 'L'].includes(launch.dlssPreset) ? ['Experimental'] : []
     case 'frame_generation': return ['Heavy VRAM']
-    case 'console': return launch.console === 'series-x' ? ['Heavy VRAM'] : []
+    case 'console': return launch.console === 'series-x' || launch.console === 'ps5-pro' ? ['Heavy VRAM'] : []
     case 'resolution': {
       const [w, h] = outputSize(launch.console, launch.resolution, display).split('x').map(Number)
       return h >= 1440 || w * h >= 2560 * 1440 ? ['Heavy VRAM'] : []

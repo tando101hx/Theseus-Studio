@@ -363,11 +363,26 @@ fn compile_probe() -> windows::core::Result<()> {
     result.map(drop)
 }
 
-fn probe() -> &'static str {
+static WARM_GUARD: Mutex<()> = Mutex::new(());
+static CLAMP_WARMED: AtomicBool = AtomicBool::new(false);
+
+fn warm_clamp_already_ready() -> bool {
+    CLAMP_WARMED.load(Ordering::Acquire)
+}
+
+fn probe_and_clamp(
+    forced: bool,
+    warm_clamp: impl FnOnce() -> bool + Send + 'static,
+) -> &'static str {
     use std::sync::mpsc::{RecvTimeoutError, channel};
     let (send, recv) = channel();
     let worker = std::thread::Builder::new().name("bogdy-cache-probe".into()).spawn(move || {
-        let _ = send.send(compile_probe().is_ok());
+        let probe_ok = !forced || compile_probe().is_ok();
+        let clamp_ok = warm_clamp();
+        if clamp_ok {
+            CLAMP_WARMED.store(true, Ordering::Release);
+        }
+        let _ = send.send((probe_ok, clamp_ok));
     });
     if worker.is_err() {
         return "spawn failed";
@@ -375,25 +390,39 @@ fn probe() -> &'static str {
     // A driver call cannot be cancelled. The thread owns all its resources
     // and can safely finish after the startup hold has ended.
     match recv.recv_timeout(Duration::from_secs(15)) {
-        Ok(true) => "compiled",
-        Ok(false) => "compile failed",
+        Ok((true, true)) => if forced { "compiled+clamp" } else { "clamp warmed" },
+        Ok((true, false)) => if forced { "compiled (clamp failed)" } else { "clamp failed" },
+        Ok((false, _)) => "compile failed",
         Err(RecvTimeoutError::Timeout) => "timed out",
         Err(RecvTimeoutError::Disconnected) => "thread exited",
     }
 }
 
-pub(crate) fn warm_at_startup() {
+pub(crate) fn warm_at_startup(warm_clamp: impl FnOnce() -> bool + Send + 'static) {
     let started = Instant::now();
+    let _guard = WARM_GUARD.lock().unwrap_or_else(|e| e.into_inner());
     let mut done = DONE.lock().unwrap_or_else(|e| e.into_inner());
     let mut views = find();
     let forced = needs_probe(&views);
-    let mut status = "already mapped";
-    if forced {
+    // vodka #4984 (credit @fromthemoonx): even when an initial large DXCache
+    // view is already mapped, creating the indirect-draw clamp pipeline can
+    // fault in a second DXCache file. Keep both operations on a background
+    // worker with a bounded wait, then rescan mapped views before trimming.
+    let status = if forced {
         drop(done);
-        status = probe();
+        let res = probe_and_clamp(true, warm_clamp);
         done = DONE.lock().unwrap_or_else(|e| e.into_inner());
         views = find();
-    }
+        res
+    } else if !warm_clamp_already_ready() {
+        drop(done);
+        let res = probe_and_clamp(false, warm_clamp);
+        done = DONE.lock().unwrap_or_else(|e| e.into_inner());
+        views = find();
+        res
+    } else {
+        "already mapped"
+    };
     done.retain(|view| views.contains(view));
     let fresh: Vec<_> = views.iter().filter(|v| !done.contains(v)).collect();
     let skipped = trim_views(&mut done, &fresh, false, take_out);

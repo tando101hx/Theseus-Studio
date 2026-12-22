@@ -412,10 +412,12 @@ extern "system" fn wc_heap_free(allocator: u64, at: u64) -> u64 {
 /// of pages, so the table moves to memory of ours near the image and the
 /// four instructions that address it are aimed there; without that the
 /// pool keeps the console's size. Call before the title runs.
-pub fn capacities(blake3_hex: &str, base: usize) {
+///
+/// Returns whether the render pools were enlarged (or owned by VI-Ultrawide).
+pub fn capacities(blake3_hex: &str, base: usize) -> bool {
     let Some(c) = bogdy_game::hooks::hooks(blake3_hex).and_then(|h| h.capacities.as_ref()) else {
         tracing::warn!("hook: none for this build (capacities): the write-combined heap and the alias pool are the console's");
-        return;
+        return false;
     };
     bogdy_hle::title_wc_heap(base + c.wc_heap_allocator);
     install_wc_demand(c, base);
@@ -425,10 +427,67 @@ pub fn capacities(blake3_hex: &str, base: usize) {
     // to the ordinary title path, a successful one owns all three pools.
     if target.is_some_and(|t| !t.hosted) && bogdy_ultrawide::settle() {
         tracing::info!("hook: VI-Ultrawide owns the render pools and back-buffer budget");
-        return;
+        return true;
     }
     let enlarged = enlarge_render_pools(c, base);
     backbuffer_budget(c, base, enlarged, target.filter(|t| t.hosted));
+    enlarged
+}
+
+// cmp eax,2; mov eax,SeriesX(0xBEEFBABE); mov edx,SeriesS(0xDEADBEEF);
+// mov rcx,rdi; mov r8,rsi; cmove edx,eax; mov [rsi+0x6f0],edx.
+// Ported from Jaxe PR #431 (Hufflez via PengVIn 709744f / VIne-xmem 75244757).
+const CONSOLE_PICK: [u8; 28] = [
+    0x83, 0xf8, 0x02, 0xb8, 0xbe, 0xba, 0xef, 0xbe, 0xba, 0xef, 0xbe, 0xad, 0xde, 0x48, 0x89, 0xf9,
+    0x49, 0x89, 0xf0, 0x0f, 0x44, 0xd0, 0x89, 0x96, 0xf0, 0x06, 0x00, 0x00,
+];
+
+fn console_preset_bytes(preset: u32) -> [u8; 28] {
+    let mut patched = CONSOLE_PICK;
+    let id = preset.to_le_bytes();
+    patched[4..8].copy_from_slice(&id);
+    patched[9..13].copy_from_slice(&id);
+    patched
+}
+
+/// Switches the title's built-in console graphics preset selector to the native
+/// PS5 Pro preset (`0xCAFE_BABE` in `presets.zmt`) while keeping the hardware
+/// model, memory queries, and all other Series X/S decisions untouched.
+///
+/// # Safety
+/// `base` must point to the mapped title image of `size` bytes matching `hash`,
+/// before any title code executes.
+pub unsafe fn console_preset(
+    console: crate::Console,
+    hash: &str,
+    base: usize,
+    size: usize,
+    expanded: bool,
+) -> anyhow::Result<()> {
+    if !matches!(console, crate::Console::Ps5Pro) {
+        return Ok(());
+    }
+    anyhow::ensure!(
+        expanded,
+        "native PS5 Pro preset requires expanded render pools (capacities patch did not complete)"
+    );
+    let site = bogdy_game::hooks::hooks(hash)
+        .and_then(|h| h.settings.as_ref())
+        .map(|s| s.console_preset)
+        .ok_or_else(|| anyhow::anyhow!("hook: none for this build (settings.console_preset)"))?;
+    anyhow::ensure!(
+        site.checked_add(CONSOLE_PICK.len()).is_some_and(|end| end <= size),
+        "hook: settings.console_preset at title+{site:#x} lies outside the mapped image ({size:#x})"
+    );
+    let pro = console_preset_bytes(bogdy_game::settings::PS5_PRO_PRESET);
+    // SAFETY: verified hash, bounds, and exact original bytes inside `patch`; no title code runs yet.
+    unsafe { bogdy_loader::patch(base + site, &CONSOLE_PICK, &pro) }
+        .map_err(|e| anyhow::anyhow!("hook: settings.console_preset at title+{site:#x} not patched: {e}"))?;
+    tracing::info!(
+        "hook: PS5 Pro preset requested on Series X hardware (title+{site:#x} -> {:#010x})",
+        bogdy_game::settings::PS5_PRO_PRESET
+    );
+    Ok(())
 }
 
 fn install_wc_demand(c: &bogdy_game::hooks::Capacities, base: usize) {
@@ -3708,6 +3767,17 @@ mod backbuffer_budget_tests {
         }
         assert_eq!(backbuffer_budget_for(3440, 1440, Some((6450, 2700))), Some(0x0B60_0000));
         assert_eq!(backbuffer_budget_for(3840, 2160, Some((3840, 2160))), Some(0x0800_0000));
+    }
+
+    #[test]
+    fn console_preset_patches_both_immediates_and_checks_length() {
+        let patched = super::console_preset_bytes(bogdy_game::settings::PS5_PRO_PRESET);
+        assert_eq!(patched.len(), 28);
+        assert_eq!(&patched[..4], &super::CONSOLE_PICK[..4]);
+        assert_eq!(&patched[4..8], &bogdy_game::settings::PS5_PRO_PRESET.to_le_bytes());
+        assert_eq!(patched[8], 0xBA);
+        assert_eq!(&patched[9..13], &bogdy_game::settings::PS5_PRO_PRESET.to_le_bytes());
+        assert_eq!(&patched[13..], &super::CONSOLE_PICK[13..]);
     }
 
     #[test]

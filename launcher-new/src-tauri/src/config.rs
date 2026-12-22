@@ -257,7 +257,7 @@ fn default_language() -> String {
 }
 
 // Shared with the importer's validation hints.
-pub(crate) const CONSOLES: &[&str] = &["series-x", "series-s"];
+pub(crate) const CONSOLES: &[&str] = &["series-x", "series-s", "ps5-pro"];
 pub(crate) const DLSS_PRESETS: &[&str] = &["default", "M", "L", "K", "J", "E", "D", "C", "B", "A"];
 pub(crate) const DLSS_INT8_MODES: &[&str] = &[
     "off", "auto-precision", "auto-performance", "m-int8", "m-perf", "l-int8", "l-perf",
@@ -321,6 +321,14 @@ pub(crate) fn leonida_cue_paths(root: &Path) -> (PathBuf, PathBuf) {
         plugins.join("LeonidaAudioBridge.asi"),
         plugins.join(".disabled").join("LeonidaAudioBridge.asi"),
     )
+}
+
+pub(crate) fn read_console_profile(data_dir: &Path) -> Option<String> {
+    if data_dir.as_os_str().is_empty() {
+        return None;
+    }
+    let values = settings::load(data_dir).ok()?;
+    values.get("console_profile").cloned()
 }
 
 pub(crate) fn read_leonida_cue_enabled(root: &Path) -> Option<bool> {
@@ -617,6 +625,18 @@ impl Config {
                 if let Some(lc_on) = read_leonida_cue_enabled(base) {
                     if config.launch.leonida_cue != lc_on {
                         config.launch.leonida_cue = lc_on;
+                        dirty = true;
+                    }
+                }
+                if let Some(profile) = read_console_profile(&config.paths.data_dir) {
+                    let want_console = match profile.as_str() {
+                        "ps5-pro" => Some("ps5-pro"),
+                        "ps5-pro-tuned" | "series-x" => Some("series-x"),
+                        "series-s" => Some("series-s"),
+                        _ => None,
+                    };
+                    if let Some(want) = want_console && config.launch.console != want {
+                        config.launch.console = want.into();
                         dirty = true;
                     }
                 }

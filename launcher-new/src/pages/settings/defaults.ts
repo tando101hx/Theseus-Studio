@@ -98,7 +98,7 @@ export async function resetActiveSettingsTab(hooks: ResetHooks): Promise<void> {
   if (section.id === 'graphics') {
     clearTrimUndo(true)
     // Restore curated Pro overrides before clearing the Graphics section.
-    if (activeConsoleProfile() === 'ps5-pro') {
+    if (activeConsoleProfile() === 'ps5-pro-tuned') {
       const { settings } = consoleProfileEdit(state.boot.defaultLaunch.console)
       for (const [key, value] of Object.entries(settings)) {
         if (value === 'default') delete state.values[key]

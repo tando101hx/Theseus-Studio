@@ -391,7 +391,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         Target::Switch(_) => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value)
             .or_else(|| text.trim().parse::<f64>().ok()),
         Target::Readout => None,
-        Target::RtPreset | Target::PictureMode => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
+        Target::RtPreset | Target::PictureMode | Target::ConsoleProfile => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
         Target::DrawScale => parse_scale_env(&text, 0.20, 1.50),
         Target::CrowdDensity | Target::TrafficDensity => parse_scale_env(&text, 0.0, 1.50),
         Target::PanelScale => match s.key {
@@ -540,7 +540,7 @@ fn ours(def: &Setting, value: Option<f64>) {
             }
         }
         Target::RtPreset => bogdy_gpu::rt_set_lite(value.is_some_and(|v| v < 1.5)),
-        Target::PictureMode => {}
+        Target::PictureMode | Target::ConsoleProfile => {}
         Target::Readout => {}
         Target::Field { .. } | Target::OutputSize { .. } | Target::DrawScale => {}
     }
@@ -610,6 +610,7 @@ fn ours_status(def: &Setting) -> String {
         | Target::Switch(_)
         | Target::RtPreset
         | Target::PictureMode
+        | Target::ConsoleProfile
         | Target::Field { .. }
         | Target::OutputSize { .. } => String::new(),
     }
@@ -1108,6 +1109,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::Switch(_)
             | Target::RtPreset
             | Target::PictureMode
+            | Target::ConsoleProfile
             | Target::Readout => None,
         }
     }
@@ -1161,6 +1163,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::Switch(_)
             | Target::RtPreset
             | Target::PictureMode
+            | Target::ConsoleProfile
             | Target::Readout => {}
         }
     }
@@ -1374,6 +1377,29 @@ pub unsafe fn applying(block: *mut u8) {
         }
     }
     if first {
+        // SAFETY: `block` is writable and `BLOCK_SIZE` bytes (per caller contract).
+        let preset_id = unsafe { read(block, bogdy_game::settings::PRESET_AT, Kind::U32) as u32 };
+        if preset_id == bogdy_game::settings::PS5_PRO_PRESET {
+            let show = |key: &str| {
+                s.opts
+                    .iter()
+                    .find(|o| o.def.key == key)
+                    .map(|o| {
+                        // SAFETY: field offsets lie inside `block`.
+                        let v = unsafe { get(block, o.def.target) }.unwrap_or(0.0);
+                        format!("{key}={}", o.number(v))
+                    })
+                    .unwrap_or_else(|| format!("{key}=?"))
+            };
+            println!(
+                "settings       PS5 Pro applied, {}, {}, {}, {}, {}",
+                show("bvh_quality"),
+                show("global_illumination_quality"),
+                show("rt_directional_shadows"),
+                show("rt_local_shadows"),
+                show("rt_lod_light_shadows"),
+            );
+        }
         println!(
             "settings       the title's first settings apply: {}",
             if ours.is_empty() {

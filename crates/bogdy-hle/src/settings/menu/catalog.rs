@@ -67,6 +67,7 @@ const RT_LOOK: Group = Group {
     items: &[
         Item::Option("ray_tracing"),
         Item::Option("host_ray_tracing"),
+        Item::Option("console_profile"),
         Item::Option("picture_mode"),
         Item::Option("exposure"),
         Item::Option("fsr_version"),
@@ -583,6 +584,10 @@ pub(super) fn choice(key: &str, text: &'static str) -> Cow<'static, str> {
         ("picture_mode", "1080p-to-1440p") => "1080p -> 1440p",
         ("picture_mode", "native-1440p") => "Native 1440p",
         ("picture_mode", "series-x") => "Series X",
+        ("console_profile", "series-s") => "Series S",
+        ("console_profile", "series-x") => "Series X",
+        ("console_profile", "ps5-pro-tuned") => "PS5 Pro (tuned RT)",
+        ("console_profile", "ps5-pro") => "PS5 Pro (native RT)",
         ("fps_mode", "max") => "Max (~40%)",
         ("exposure", _) => return format!("{text} EV").into(),
         (_, "medium") => "Medium",

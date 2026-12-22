@@ -9,13 +9,14 @@ export const consoleField = launchFields.find(field => field.key === 'console')!
 
 export function renderConsoleProfileControl(): string {
   const current = activeConsoleProfile()
+  const isPro = current === 'ps5-pro' || current === 'ps5-pro-tuned'
   const lowVram = needsMoreVram('ps5-pro')
   const options = consoleField.choices!.map(([value, label]) =>
-    lowVram && value === 'ps5-pro' ? { value, label, title: 'Needs 12 GB VRAM' } : { value, label })
+    lowVram && (value === 'ps5-pro' || value === 'ps5-pro-tuned') ? { value, label, title: 'Needs 12 GB VRAM' } : { value, label })
   const control = renderSegmentedHtml('option', 'console', current, options, state.hardwarePending || !state.settingsLoaded)
-  const undo = state.tab === 'Settings' && current === 'ps5-pro' && presetHistory()?.undo?.launch.console
+  const undo = state.tab === 'Settings' && isPro && presetHistory()?.undo?.launch.console
   return `<div class="console-choice">${control}
-    ${lowVram && current === 'ps5-pro' ? `<div class="quick-hint reason">${tx('Needs 12 GB VRAM')}</div>` : ''}
+    ${lowVram && isPro ? `<div class="quick-hint reason">${tx('Needs 12 GB VRAM')}</div>` : ''}
     ${undo ? `<button type="button" class="link-btn" data-action="undo-preset">${tx('Undo')}</button>` : ''}
   </div>`
 }

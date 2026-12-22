@@ -720,6 +720,10 @@ pub struct SettingsManager {
     /// written or a pending block waits; in the world neither holds and
     /// the update is not entered.
     pub needs_update: Function,
+    /// Offset of the `cmove` console preset selector in the title's settings
+    /// initialization (`presets.zmt`: Series X / Series S / native PS5 Pro
+    /// `0xCAFE_BABE`).
+    pub console_preset: usize,
     /// Offsets in the manager: the current block, the pending block's flag
     /// (a byte, 1 while a pending block waits for the update) and the
     /// restart-pending flag (a byte; while it is 1 the update commits
@@ -1778,6 +1782,7 @@ const HOOKS: &[Hooks] = &[Hooks {
         update: Function { rva: 0xCA_B420, entry: &[0x56, 0x48, 0x83, 0xEC, 0x20], rip_relative: &[] },
         // mov edx, [rcx+840h]; mov al, 1.
         needs_update: Function { rva: 0x4F_6C90, entry: &[0x8B, 0x91, 0x40, 0x08, 0x00, 0x00, 0xB0, 0x01], rip_relative: &[] },
+        console_preset: 0x5B5_6BD1,
         current_at: 0x848,
         pending_flag_at: 0x2488,
         restart_flag_at: 0x248B,

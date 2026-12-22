@@ -180,6 +180,8 @@ pub(crate) struct HostPolicy {
     pub compact_prebuilt_rt: bool,
     pub keep_updatable_rt_whole: bool,
     pub order_rt_position_copies: bool,
+    pub rt_max_concurrent_builds: u32,
+    pub stage_post_build_in_vram: bool,
     // Snapshot for reporting. The translator owns this switch and its override.
     pub bvh_fences: bool,
 }
@@ -195,6 +197,7 @@ impl HostPolicy {
     ) -> Self {
         let family = GpuFamily::detect(vendor, device_id, name);
         let amd = vendor == Vendor::Amd;
+        let rdna2 = family == GpuFamily::Rdna2;
         let native_nvidia = vendor == Vendor::Nvidia && !wine;
         let nvidia_wine = vendor == Vendor::Nvidia && wine;
         let driver_version = if !wine && family == GpuFamily::NvidiaBlackwell {
@@ -254,7 +257,21 @@ impl HostPolicy {
                 _ => native_nvidia,
             },
             keep_updatable_rt_whole: nvidia_wine,
-            order_rt_position_copies: nvidia_wine,
+            // Scoped strictly to RDNA 2 (#4910) and NVIDIA/vkd3d-proton: the workarounds
+            // can hang RDNA 3/4 (RX 7900 XT / RX 9070 XT, vodka #4979).
+            order_rt_position_copies: match setting("BOGDY_RT_ORDER_POSITION_COPIES").as_deref().map(str::trim) {
+                Some("0") => false,
+                Some("1") => true,
+                _ => nvidia_wine || rdna2,
+            },
+            rt_max_concurrent_builds: setting("BOGDY_RT_MAX_BATCH")
+                .and_then(|v| v.trim().parse().ok())
+                .unwrap_or(if rdna2 { 4 } else { 0 }),
+            stage_post_build_in_vram: match setting("BOGDY_RT_STAGE_POST_BUILD").as_deref().map(str::trim) {
+                Some("0") => false,
+                Some("1") => true,
+                _ => rdna2,
+            },
             bvh_fences: amd,
         }
     }
@@ -304,6 +321,7 @@ impl HostPolicy {
             (self.compact_prebuilt_rt, "compact-prebuilt-rt"),
             (self.keep_updatable_rt_whole, "whole-updatable-rt"),
             (self.order_rt_position_copies, "order-position-copies"),
+            (self.stage_post_build_in_vram, "stage-post-build"),
             (self.bvh_fences, "bvh-fences"),
             (emit::heap_first_lane_enabled(), "heap-first-lane"),
             (emit::coherent_views_enabled(), "coherent-views"),
@@ -870,10 +888,13 @@ mod tests {
                     p.limit_pager_budget,
                     p.whole_buffers,
                     p.keep_updatable_rt_whole,
-                    p.order_rt_position_copies,
                 ] {
                     assert_eq!(flag, nv && wine);
                 }
+                let rdna2 = amd && id == 0x73df;
+                assert_eq!(p.order_rt_position_copies, rdna2 || (nv && wine));
+                assert_eq!(p.stage_post_build_in_vram, rdna2);
+                assert_eq!(p.rt_max_concurrent_builds, if rdna2 { 4 } else { 0 });
             }
         }
     }

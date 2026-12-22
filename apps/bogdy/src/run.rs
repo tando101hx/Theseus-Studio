@@ -157,11 +157,16 @@ pub fn run(
     let temp = cfg.data_subdir(&format!("{:08X}/temp", title.id))?;
     bogdy_hle::modules::files::mount_at('T', &temp);
     bogdy_hle::runtime::set_title(bogdy_hle::runtime::Title { storage, ..title });
-    bogdy_hle::console::set(match console {
-        Console::SeriesX => bogdy_hle::console::Console::SeriesX,
-        Console::SeriesS => bogdy_hle::console::Console::SeriesS,
-    });
-    println!("console        {}", bogdy_hle::console::current().name());
+    bogdy_hle::console::set(console.model());
+    println!(
+        "console        {}{}",
+        bogdy_hle::console::current().name(),
+        if matches!(console, Console::Ps5Pro) {
+            " (native PS5 Pro 0xCAFE_BABE preset)"
+        } else {
+            ""
+        }
+    );
     bogdy_hle::cardmem::ask(card_budget.map(|mb| mb << 20));
     let dlls = bogdy_loader::load_title_dlls(image.info(), title_dir, &images, &wanted)?;
     for (name, dll) in &dlls {
@@ -346,7 +351,17 @@ pub fn run(
     crate::hooks::spatial_audio_init(&hash, image.base());
     // SAFETY: the image matches the original hash and the title has not started.
     unsafe { crate::hooks::audio_mix_unlock(&hash, image.base()) };
-    crate::hooks::capacities(&hash, image.base());
+    let expanded = crate::hooks::capacities(&hash, image.base());
+    // SAFETY: this is the mapped image for this hash, before the title runs.
+    unsafe {
+        crate::hooks::console_preset(
+            console,
+            &hash,
+            image.base(),
+            image.info().size_of_image as usize,
+            expanded,
+        )?;
+    }
     // SAFETY: this is the mapped image for this hash, before the title runs.
     unsafe { crate::hooks::range_allocator(&hash, image.base()) };
     crate::pieces::install(&hash, image.base()).map_err(anyhow::Error::msg)?;

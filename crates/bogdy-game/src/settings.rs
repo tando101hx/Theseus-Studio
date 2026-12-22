@@ -12,6 +12,10 @@
 /// The size of a settings block.
 pub const BLOCK_SIZE: usize = 0x6F8;
 
+/// Named preset identifier in the title's settings block.
+pub const PRESET_AT: usize = 0x6F0;
+pub const PS5_PRO_PRESET: u32 = 0xCAFE_BABE;
+
 /// How a field is stored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -115,6 +119,8 @@ pub enum Target {
     RtPreset,
     /// Theseus: picture mode (`VICTORY_PICTURE_MODE`, [`PICTURE_MODES`]).
     PictureMode,
+    /// Console profile synced between the launcher and F10 menu.
+    ConsoleProfile,
     /// Theseus: a value the launcher gives through its variable, shown read-only.
     Readout,
 }
@@ -278,6 +284,7 @@ impl Target {
             Target::Switch(s) => s.default_value(),
             Target::RtPreset => Some("full"),
             Target::PictureMode => Some("custom"),
+            Target::ConsoleProfile => Some("series-x"),
             Target::Readout => Some("launcher"),
         }
     }
@@ -324,6 +331,7 @@ impl Target {
             | Target::Switch(_)
             | Target::RtPreset
             | Target::PictureMode
+            | Target::ConsoleProfile
             | Target::Readout => false,
         }
     }
@@ -1360,8 +1368,8 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "weather_fix",
         page: Page::Picture,
-        label: "Dynamic weather fix",
-        about: "Legacy built-in fix. Yields automatically while DynamicWeatherSeasons is on.",
+        label: "Weather fix (experimental)",
+        about: "Try this only if the vanilla weather fix does not work.",
         target: Target::Switch(Switch::WeatherFix),
         choices: &[c("off", 0.0), c("on", 1.0)],
         when: When::Start("the title's code is patched for it once, before it runs"),
@@ -1505,6 +1513,21 @@ pub const SETTINGS: &[Setting] = &[
         ],
         when: When::Start("the console model is chosen when the game starts"),
         env: Some("VICTORY_PICTURE_MODE"),
+    },
+    Setting {
+        key: "console_profile",
+        page: Page::Picture,
+        label: "Console profile",
+        about: "Selects Series S, Series X, PS5 Pro (tuned RT), or native PS5 Pro (0xCAFE_BABE RT preset). Synced with the launcher; takes effect next launch.",
+        target: Target::ConsoleProfile,
+        choices: &[
+            c("series-s", 0.0),
+            c("series-x", 1.0),
+            c("ps5-pro-tuned", 2.0),
+            c("ps5-pro", 3.0),
+        ],
+        when: When::Start("the console profile is chosen when the game starts"),
+        env: None,
     },
     Setting {
         key: "host_ray_tracing",

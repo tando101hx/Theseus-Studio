@@ -49,7 +49,7 @@ pub(crate) fn auto_output(console: &str, ultrawide: bool, display: Option<(u32, 
 
 // Keep the ordering policy in sync with outputSize in controls.ts.
 pub(crate) fn default_resolution(console: &str, display: Option<(u32, u32)>) -> &'static str {
-    let x = console == "series-x";
+    let x = matches!(console, "series-x" | "ps5-pro");
     let Some((width, height)) = display else {
         return if x { "3840x2160" } else { "1920x1080" };
     };
