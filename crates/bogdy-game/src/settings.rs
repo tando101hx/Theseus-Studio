@@ -1255,16 +1255,6 @@ pub const SETTINGS: &[Setting] = &[
         env: None,
     },
     Setting {
-        key: "color_filter",
-        page: Page::Picture,
-        label: "Colour filter",
-        about: "Reduces the yellow cast in the picture. 0% leaves it unchanged; 100% gives the strongest correction.",
-        target: Target::ColorFilter,
-        choices: COLOR_FILTER_REDUCTION,
-        when: When::Now,
-        env: Some("BOGDY_COLOR_FILTER"),
-    },
-    Setting {
         key: "vignette",
         page: Page::Picture,
         label: "Vignette",
