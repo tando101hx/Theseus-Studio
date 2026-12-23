@@ -851,6 +851,11 @@ fn zh_fixed(text: &str) -> Option<&'static str> {
         "high" => "高",
         "ultra" => "超高",
         "auto" => "自动",
+        "Active. DLSS and Ray Reconstruction stay on while they run." => "运行中。原始反射运行期间会保持开启 DLSS 与光线重建。",
+        "A part of them failed and they could not be switched off. Restart the game." => "部分原始反射处理失败且无法关闭，请重启游戏。",
+        "A part of them failed. Switching to the game's own filters." => "部分原始反射处理失败，正在切回游戏自带的滤波。",
+        "Stopped for this run, the game's own filters are back. The next start tries again." => "本次运行已停用，已恢复游戏自带的滤波；下次启动会再次尝试。",
+        "Not active. Needs DLSS with Ray Reconstruction at the start." => "未生效。需要在启动时启用 DLSS 与光线重建。",
         _ => return None,
     })
 }

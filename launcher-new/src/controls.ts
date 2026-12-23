@@ -661,6 +661,7 @@ export const upscalingTabFields: string[] = [
   'upscaler',
   'upscaler_mode',
   'ray_reconstruction',
+  'raw_reflections',
   'neural_rendering',
   'neural_rendering_scale',
   'upscaler_sharpening',
@@ -718,6 +719,7 @@ export const friendlyDescriptions: Record<string, string> = {
   upscaler: '',
   upscaler_mode: 'Higher quality looks sharper. Performance gives more FPS.',
   ray_reconstruction: 'Uses AI to make ray-traced reflections and shadows cleaner.',
+  raw_reflections: 'Hands unfiltered reflections to VODKA RR (Ray Reconstruction) for sharper, fuller results. Needs DLSS and Ray Reconstruction on at launch, uses extra GPU time and is intended for NVIDIA RTX.',
   neural_rendering: 'Experimental AI lighting boost for RTX GPUs. Heavy on FPS and VRAM.',
   neural_rendering_scale: 'Lower values boost FPS with softer AI lighting.',
   upscaler_sharpening: '',
@@ -1025,6 +1027,7 @@ export function outputSize(profile: string, resolution: string, display?: Displa
 export function fitBadges(key: string, launch: LaunchOptions, display?: Display): string[] {
   switch (key) {
     case 'ray_reconstruction':
+    case 'raw_reflections':
     case 'neural_rendering': return ['Experimental', 'Heavy VRAM']
     case 'frame_warp': return ['Experimental']
     case 'dlssPreset': return ['M', 'L'].includes(launch.dlssPreset) ? ['Experimental'] : []

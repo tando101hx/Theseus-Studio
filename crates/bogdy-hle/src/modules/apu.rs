@@ -207,7 +207,7 @@ struct Shared {
     spare: Mutex<Vec<Decoder>>,
     /// Commands queued and not yet run: disconnecting waits for them.
     in_flight: AtomicU32,
-    /// Signalled results done and not yet dequeued (LarpCity `#3858`).
+    /// Signalled results done and not yet dequeued (BogdyCity `#3858`).
     owed: AtomicU32,
 }
 
@@ -550,7 +550,7 @@ fn enqueue(
         slot,
     };
     // Keep result reservation and dispatch in the same critical section
-    // (LarpCity #3858). Otherwise another producer can send a packet before
+    // (BogdyCity #3858). Otherwise another producer can send a packet before
     // its stream's activation. The FIFO is unbounded and run never locks state.
     dispatch(state.commands, job);
     drop(state);

@@ -133,7 +133,7 @@ enum Const {
 }
 
 /// LLVM binary opcodes (the same codes serve the float forms).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Bin {
     Add = 0,
     Sub = 1,
@@ -165,7 +165,7 @@ impl Bin {
 }
 
 /// `atomicrmw` operations.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Rmw {
     Xchg = 0,
     Add = 1,
@@ -179,7 +179,7 @@ pub(crate) enum Rmw {
     UMin = 10,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Cast {
     Trunc = 0,
     ZExt = 1,
@@ -228,7 +228,7 @@ pub(crate) mod pred {
     pub const SLE: u8 = 41;
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Op {
     Bin(Bin, V, V),
     Cast(Cast, V),
@@ -254,7 +254,7 @@ struct Inst {
     op: Op,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Term {
     Br(usize),
     CondBr(V, usize, usize),
@@ -341,6 +341,9 @@ pub(crate) struct Module {
     /// A pixel program ([`Self::set_pixel_stage`]): what the passes of
     /// `BOGDY_GFX_REG_OPT` are for.
     pixel_stage: bool,
+    /// A compute program for a Radeon card, whose repeated values are placed
+    /// once (`opt::values`; `BOGDY_PLACE_VALUES`).
+    pub(crate) place_shared: bool,
     /// `BOGDY_ABI_WIDE_LOADS` and `BOGDY_GFX_REG_OPT` as this module takes
     /// them (`None`: as the environment says); tests set both ways.
     abi_wide: Option<bool>,
@@ -1071,7 +1074,7 @@ impl Module {
     /// Protect both the strict dataflow cone and local operations that can
     /// produce or consume non-finite values from `fast` and `FMad` contraction.
     pub(super) fn strict_fp_insts(&self) -> Vec<bool> {
-        // Cone split adapted from Arkenoz's bogdy PR #1141 (1dad346e).
+        // Cone split adapted from Arkenoz's vodka PR #1141 (1dad346e).
         // The walk uses the strict bit as its visited marker. Setting it for
         // local guards first would stop the walk before their operands.
         let mut strict = self.strict_fp_cone();
@@ -1455,7 +1458,7 @@ impl Module {
         live
     }
 
-    /// VGLALALA, bogdy-rdna #164 (cool_fox): bypass empty join edges
+    /// VGLALALA, vodka-rdna #164 (cool_fox): bypass empty join edges
     /// before repairing latches. A second edge from the same block could
     /// carry a different phi value, so leave that triangle intact.
     pub fn skip_empty_edges(&mut self) {

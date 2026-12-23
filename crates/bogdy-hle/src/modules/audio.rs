@@ -486,6 +486,15 @@ fn tuning() -> &'static Tuning {
     })
 }
 
+/// A failed Pro Audio registration can cause crackling on busy hosts (#365).
+fn mmcss_failure_hint(requested: bool, registered: bool) -> Option<&'static str> {
+    (requested && !registered).then_some(concat!(
+        "MMCSS registration failed; audio may crackle on CPU-bound systems. ",
+        "On Windows, check the Multimedia Class Scheduler service (Get-Service MMCSS) ",
+        "and repair it if stopped/broken.",
+    ))
+}
+
 type VoiceBuffers = (VecDeque<i16>, Vec<i16>, Vec<u8>);
 
 /// Scratch for each context, made before the mixer starts using the voices.
@@ -520,7 +529,7 @@ struct Voice {
     /// Decoded samples and encoded bytes of one frame.
     frame: Vec<i16>,
     encoded: Vec<u8>,
-    /// Within-packet frame index for O(1) sequential XMA reads (LarpCity `#3828`).
+    /// Within-packet frame index for O(1) sequential XMA reads (BogdyCity `#3828`).
     frame_cursor: xma::PacketCursor,
     /// Samples per channel still to drop (start or loop subframe skips).
     skip: usize,
@@ -1285,6 +1294,9 @@ fn wake_decoder_slot(index: u32) {
                     let enabled = tuning().priority;
                     let priority = enabled.then_some(THREAD_PRIORITY_TIME_CRITICAL);
                     let _audio = super::placement::audio_thread(priority, "XMA", enabled);
+                    if let Some(hint) = mmcss_failure_hint(enabled, _audio.is_some()) {
+                        tracing::warn!("XMA decoder thread priority: {hint}");
+                    }
                     #[cfg(feature = "diagnostics")]
                     if worker == 0 {
                         bogdy_gpu::on_report(count::report);
@@ -1917,6 +1929,13 @@ mod tests {
         assert!(input_ready(context, &mut voice, &tuning, 2));
         assert!(!voice.ended);
         assert_eq!(context.field(2, 26, 6), 0);
+    }
+
+    #[test]
+    fn mmcss_failure_hint_only_when_registration_failed() {
+        assert!(mmcss_failure_hint(true, false).is_some_and(|hint| hint.contains("Get-Service MMCSS")));
+        assert!(mmcss_failure_hint(true, true).is_none());
+        assert!(mmcss_failure_hint(false, false).is_none());
     }
 
     #[test]

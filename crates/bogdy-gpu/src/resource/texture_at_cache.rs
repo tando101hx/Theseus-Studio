@@ -1,4 +1,4 @@
-//! Bounded per-thread lookup adapted from Bud-Open (LarpCity #1279,
+//! Bounded per-thread lookup adapted from Bud-Open (BogdyCity #1279,
 //! 1b3a83d589b9) via ka1qux/clancy-bogdy 072268e50d1a. Opt in with
 //! `BOGDY_TEXTURE_AT_CACHE=1`.
 //!

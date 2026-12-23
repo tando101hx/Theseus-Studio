@@ -1,5 +1,23 @@
 # Changelog
 
+## [2.5.0] - 2026-12-23
+
+### Changed
+- **Engine base upgraded to VODKA v0.9.1** by three-way merging the renamed upstream release over the Theseus tree: frame pacing/Reflex updates, DirectStorage and low-memory work, cache/driver fixes, RDNA shader work, GPU submission changes and updated HLSL replacements are now in the engine.
+- **VODKA Raw reflections (RR) and Ray Reconstruction guides** are available from the merged GPU/shader/HLE code. Raw reflections are an independent opt-in setting (`raw_reflections`, default off); the F10 row no longer depends on another row, and its Chinese labels/status text are included. The launcher exposes both regular Ray Reconstruction and Raw reflections (RR) for NVIDIA RTX.
+- Engine and launcher versions are **2.5.0**. The launcher frontend and native executable were rebuilt; new VODKA settings have Simplified Chinese labels and descriptions.
+
+### Fixed
+- **F10 hides every DLSS 5 neural-rendering control** (master switch, resolution, passes, style, strength, detail, local tone, skin detail, auto mask and preset), while keeping the game definitions and launcher/runtime behaviour intact.
+- **RDNA3 mesh pipelines** disable conservative rasterization by default for the RX 7000 `DispatchMesh` workaround (PR #1); `BOGDY_MESH_CONSERVATIVE=1`/`on` restores the title's state. The override stays in the warm-manifest identity.
+- **D16_S8 depth bias** is saturated ×256 when mapped to D24 on the host (LMB / VIctory Bogdy fix, `BOGDY_D16_BIAS=0`/`off` disables), fixing concentric headlight shadow bands.
+- **VIctory Bogdy v3.1 CHILD_GUARD** skips child entities with a null vtable on AMD (`BOGDY_CHILD_GUARD=0` disables).
+- Restored Theseus host RT lite (`BOGDY_RT_REFIT_EVERY`), native PS5 Pro `0xCAFE_BABE` hook call and F10/F9 Simplified Chinese coverage on the merged base.
+
+### Notes
+- First start refreshes the shader/pipeline cache and prepares updated replacement shaders.
+- Changes beyond the VODKA v0.9.1 baseline (including additional LMB and VIctory Bogdy v3.1 items not automatically present in VODKA) remain tracked in the research reports; this build includes the items listed above.
+
 ## [2.4.0] - 2026-12-21
 
 ### Fixed

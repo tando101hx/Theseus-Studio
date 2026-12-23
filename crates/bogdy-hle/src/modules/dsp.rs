@@ -590,7 +590,7 @@ pub mod conv {
 
         pub fn process(&mut self, input: &[f32; BLOCK], gains: [f32; 2], output: &mut [f32]) {
             // A single NaN or infinity would contaminate every bin and stay
-            // in the ring for the entire response (LarpCity #5132).
+            // in the ring for the entire response (BogdyCity #5132).
             let mut nonzero = false;
             for (dst, &sample) in self.fft_re[..BLOCK].iter_mut().zip(input) {
                 *dst = if sample.is_finite() { sample } else { 0.0 };

@@ -31,6 +31,12 @@
 //! Containers that differ only around the code share either of the first two keys, so such a
 //! rule holds for each of them; a rule of the third kind is for the one container.
 
+// rr-raw:begin
+#[path = "by_hash/rr_raw.rs"]
+pub(super) mod raw_sites;
+pub use raw_sites::{RR_RAW, RrRaw, rr_raw};
+pub(super) use raw_sites::with_rr_raw;
+// rr-raw:end
 use crate::dxbc::{Container, FourCC};
 use crate::ir::Reg;
 
@@ -92,7 +98,7 @@ fn sun_tile_requested(value: Option<&str>) -> bool {
     value != Some("0")
 }
 
-// Private A/B for CS_TemporalResolve2_Water, adapted from PoolBoyVI's BOGDY #1285.
+// Private A/B for CS_TemporalResolve2_Water, adapted from PoolBoyVI's VODKA #1285.
 // The 3x3 temporal search uses all four projected taps even when only store zero
 // survives. Reuse the existing s96 (half = 1, full = 0). As in #1285, the
 // v_nop at 0x114 can set SCC before 0x118 replaces it. The next writer after
@@ -132,7 +138,7 @@ fn water_tap_rules(
         .filter(move |r| r.len == len && r.fnv == fnv && enabled())
 }
 
-// Ported from VODKA #3916, adapted from fablinoo/kelvaroq (GPL-3.0-or-later).
+// Ported from @challi1337's #3916, adapted from fablinoo/kelvaroq (GPL-3.0-or-later).
 // Lighting tiles are 16 pixels wide. An eight-bit column wraps at pixel 4096,
 // leaving the right edge unlit at 5120x2160. Both the native programs and
 // the replacements share the same buffer, so the nine-bit format must apply
@@ -144,6 +150,7 @@ pub(crate) enum TileRole {
 }
 
 pub(crate) struct WideTile {
+    /// Used by the table audit. Translation applies both roles together.
     #[cfg_attr(not(test), allow(dead_code))]
     pub role: TileRole,
     pub code: Code,
@@ -574,6 +581,28 @@ pub(super) fn profile_file_digest() -> Option<[u8; 32]> {
     env_profiles().file_digest
 }
 
+/// On RDNA 2, sharing lane masks between blocks in the irradiance cache
+/// can make ShadeVerify reject too many probes and Shade take much longer
+/// at night. Keep just those masks local, preserving the other profile choices.
+pub(super) fn local_lane_masks() -> bool {
+    local_lane_masks_for(current_hash(), super::host_is_amd(), super::host_is_rdna2())
+}
+
+fn local_lane_masks_for(hash: u64, amd: bool, rdna2: bool) -> bool {
+    amd && rdna2 && matches!(hash, 0xa53a_7977_fe76_2268 | 0x5a51_983c_7d66_607b)
+}
+
+#[test]
+fn local_lane_masks_only_for_rdna2_irradiance_cache() {
+    for hash in [0xa53a_7977_fe76_2268, 0x5a51_983c_7d66_607b] {
+        assert!(local_lane_masks_for(hash, true, true));
+        assert!(!local_lane_masks_for(hash, true, false));
+        assert!(!local_lane_masks_for(hash, false, true));
+        assert!(!local_lane_masks_for(hash, false, false));
+        assert!(!local_lane_masks_for(hash ^ 1, true, true));
+    }
+}
+
 /// The resolved optimization profile for program hash `h`.
 /// Returns `OptProfile::Auto` for `h == 0` (synthetic modules outside `enter_hash`).
 pub(crate) fn opt_profile_of(h: u64) -> OptProfile {
@@ -778,7 +807,7 @@ fn lowering_of(h: u64) -> Lowering {
 }
 
 /// Whether the classifiers use R32_UINT for packed tile flags. Adapted from
-/// VGLALALA/bogdy-rdna 6b35050 and iceboerg00/bogdy-amd 526e909. This loses
+/// VGLALALA/vodka-rdna 6b35050 and iceboerg00/bogdy-amd 526e909. This loses
 /// tiled shadows on RTX 5060, so only AMD uses it by default.
 pub fn classifier_uint() -> bool {
     static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
@@ -1089,6 +1118,9 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
         f.u64(prof.tag());
         any = true;
     }
+    // rr-raw:begin
+    any |= raw_sites::feed_rr_raw(h, &mut f);
+    // rr-raw:end
     if any { *f.0.finalize().as_bytes() } else { NO_RULES }
 }
 
@@ -1403,5 +1435,70 @@ mod tiled_shadow_tests {
             Some(&OptProfile::Aggressive)
         );
         assert_eq!(parsed.wildcard, Some(OptProfile::Standard));
+    }
+}
+
+#[cfg(test)]
+mod wide_tiles_audit {
+    use super::*;
+
+    // Two readers extract coordinates and flags in separate stretches.
+    // Compare byte ranges by stored code key, including siblings in this table.
+    #[test]
+    fn the_wide_tiles_table_is_well_formed_and_clear_of_the_other_tables() {
+        let writers = WIDE_TILES.iter().filter(|t| t.role == TileRole::Writer).count();
+        assert_eq!((writers, WIDE_TILES.len() - writers), (2, 34));
+        let mut programs = std::collections::HashSet::new();
+        for (i, tile) in WIDE_TILES.iter().enumerate() {
+            let c = &tile.code;
+            programs.insert((c.len, c.fnv));
+            assert!(c.every_host);
+            assert!(c.from < c.to && c.to <= c.len);
+            assert_eq!(c.from % 4, 0);
+            assert_eq!(c.to - c.from, std::mem::size_of_val(c.words));
+
+            // Lowering uses container IDs, not the FNV of the stored code.
+            // These sample offsets and wave bodies are disjoint even without
+            // filtering by program. Rounded point samples replace no bytes.
+            for &(_, offset) in CUBE_ARRAYS {
+                assert!(!(c.from..c.to).contains(&offset));
+            }
+            for &(_, from, to) in LOCAL_WAVE_BODY {
+                assert!(c.to <= from || to <= c.from);
+            }
+
+            for other in CODE
+                .iter()
+                .chain(SUN_TILE_PACK)
+                .chain(WATER_TAPS)
+                .chain(WIDE_TILES[..i].iter().map(|t| &t.code))
+            {
+                if (c.len, c.fnv) == (other.len, other.fnv) {
+                    assert!(
+                        c.to <= other.from || other.to <= c.from,
+                        "program {:#x}:{:#x}: {:#x}..{:#x} overlaps {:#x}..{:#x}",
+                        c.len, c.fnv, c.from, c.to, other.from, other.to
+                    );
+                }
+            }
+        }
+        assert_eq!(programs.len(), 34);
+    }
+
+    #[test]
+    fn both_wave_sizes_apply_and_key_every_wide_tile_site() {
+        let check = || {
+            for tile in WIDE_TILES {
+                let c = &tile.code;
+                let active = code_rules_for(c.len, c.fnv);
+                assert_eq!(active.filter(|r| r.from == c.from && r.words == c.words).count(), 1);
+                let mut key = Feed(blake3::Hasher::new());
+                assert!(feed_code(&mut key, c.len, c.fnv));
+                assert!(wide_tile_rules(c.len, c.fnv ^ 1).next().is_none());
+                assert!(wide_tile_rules(c.len + 4, c.fnv).next().is_none());
+            }
+        };
+        super::super::lower::with_forced_wave32(check);
+        super::super::lower::with_lane_pairs(check);
     }
 }

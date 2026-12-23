@@ -178,12 +178,9 @@ pub fn run(
         Unimplemented::Trap => UnimplementedPolicy::Trap,
         Unimplemented::Zero => UnimplementedPolicy::ReturnZero,
     };
-    // Theseus 2.0: skip the title's intro videos (`VICTORY_SKIP_INTRO`, bogdy_hle::modules::bink).
-    let with_dlls = bogdy_hle::modules::bink::SkipIntro {
-        inner: &WithTitleDlls {
-            inner: &resolver,
-            dlls: &dlls,
-        },
+    let with_dlls = WithTitleDlls {
+        inner: &resolver,
+        dlls: &dlls,
     };
     let show = |name: &str, report: BindReport| {
         println!(
@@ -335,16 +332,31 @@ pub fn run(
             tracing::warn!("parachute mission guard unavailable for this title image");
         }
     }
+    // On unless 0. The handler only counts; the stall observer's thread asks for what to log.
+    if std::env::var("BOGDY_SCRIPT_GUARD").is_ok_and(|value| value.trim() == "0") {
+        tracing::info!("script guard off");
+    } else if bogdy_loader::enable_script_guard(&hash, image.base()) {
+        bogdy_hle::modules::d3d12x::notices_from(bogdy_loader::script_guard_notice);
+        tracing::info!("script guard on");
+    } else {
+        tracing::info!("script guard off: not the title image it knows");
+    }
+    bogdy_loader::report_script_faults(&hash, image.base(), bogdy_gpu::list::dstorage_backlog);
     bogdy_loader::log_crashes_to(temp.with_file_name("crashes.log"));
     bogdy_hle::modules::kernel::report_host_aborts();
     bogdy_hle::modules::kernel::save_pipelines_on_console_close();
     bogdy_hle::runtime::use_console_timers();
+    // Whether the card was being waited for when a fault ends the run.
+    bogdy_loader::card_wait_from(bogdy_hle::modules::d3d12x::card_wait_standing);
     // Every thread's stack when the title stops for good (the stall observer).
     bogdy_hle::modules::d3d12x::stacks_at_stall(bogdy_loader::dump_stacks);
     #[cfg(feature = "diagnostics")]
     diagnostics();
     // Before any hook: it aims the title's instructions at moved arrays, and a detour's copy of some would not follow.
     crate::subrender::recording_threads(&hash, image.base());
+    // Victory Bogdy v3.1 CHILD_GUARD: skip a child entity whose vtable is gone; AMD only, byte-checked.
+    // SAFETY: the mapped title image; no title thread runs yet.
+    unsafe { bogdy_hle::crashguard::install(&hash, image.base()) };
     bvh_builder(&image, &hash)?;
     crate::hooks::constant_uploads(&hash, image.base());
     crate::hooks::fence_wait(&hash, image.base());
@@ -370,10 +382,6 @@ pub fn run(
     crate::hooks::streamed_final(&hash, image.base());
     bogdy_hle::mouselook::install_for(&hash, image.base());
     bogdy_hle::vehicle::install_for(&hash, image.base());
-    // Theseus 2.0: waking the title's job workers at its main thread's task-graph joins
-    // (`BOGDY_JOIN_WAKE`, opt-in, default off).
-    // SAFETY: the mapped title image; no title thread runs yet.
-    unsafe { bogdy_hle::joinwake::install(&hash, image.base()) };
     bogdy_hle::native_actions::install_for(&hash, image.base());
     crate::hooks::render_phases(&hash, image.base());
     crate::hooks::render_phases_create(&hash, image.base());
@@ -391,28 +399,31 @@ pub fn run(
     }
     crate::translate::activate_startup_journal(temp.with_file_name("crashes.log"))?;
     apply_denoiser_patches(&hash, image.base(), rr_at_start);
+    apply_level_patches(&hash, image.base());
     crate::hooks::view_pool_free(&hash, image.base());
+    crate::hooks::reflection_tiles(&hash, image.base());
     crate::hooks::stream_band_choice(&hash, image.base());
     crate::hooks::settings(&hash, image.base());
+    if bogdy_game::identify(&hash).is_some() {
+        // SAFETY: the retail image for this hash, before any title thread starts.
+        unsafe { bogdy_hle::beer::arm_at_boot(image.base(), rr_at_start) }.map_err(anyhow::Error::msg)?;
+    } else {
+        bogdy_gpu::rrraw::decline();
+    }
     crate::hooks::first_person(&hash, image.base());
     crate::hooks::turn_limit(&hash, image.base());
+    // SAFETY: this image is mapped for the original hash, before any title thread starts.
+    unsafe { crate::batch_contexts::install(&hash, image.base()) };
     crate::hooks::population(&hash, image.base());
     crate::hooks::aim_vignette(&hash, image.base());
+    // SAFETY: this image is mapped for the original hash, before any title thread starts.
+    unsafe { gi_ultra::full_reflections(&hash, image.base()) };
+    crate::hooks::letterbox(&hash, image.base(), image.info().size_of_image as usize);
     crate::hooks::rain_height_range(&hash, image.base());
     crate::hooks::install_instance_list_guard(&hash, image.base(), image.info().size_of_image as usize);
     crate::record_room::install(&hash, image.base());
     crate::weather::install(&hash, image.base());
-    // Theseus 2.0: `BOGDY_NO_SPEED_DROP=1`: the title keeps rising texture bands at speed
-    // (off by default; the hold only writes one f32 global of the mapped title image).
-    // SAFETY: the mapped title image; no title thread runs yet.
-    unsafe { bogdy_hle::speeddrop::install(&hash, image.base()) };
-    if bogdy_game::variable_weather::is_active() {
-        tracing::info!(
-            "rain fix: built-in rain fix skipped because VarIableWeather 0.2.2 is enabled"
-        );
-    } else {
-        crate::rain::install(&hash, image.base(), image.info().size_of_image as usize, crate::weather::installed());
-    }
+    crate::rain::install(&hash, image.base(), image.info().size_of_image as usize, crate::weather::installed());
     crate::copyback::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
     crate::hooks::mip_counts(&hash, image.base());
     #[cfg(feature = "diagnostics")]
@@ -431,7 +442,7 @@ pub fn run(
         late.load(file, show).map_err(|e| format!("{e:#}"))
     }));
     // SAFETY: imports are bound; from here on we run title code.
-    let main = unsafe { Arc::new(image).spawn_main(dlls, bogdy_hle::modules::placement::main_title_thread)? };
+    let main = unsafe { Arc::new(image).spawn_main(dlls, bogdy_hle::modules::placement::title_main_thread)? };
     let code = main
         .join()
         .map_err(|_| anyhow::anyhow!("title main thread panicked"))??;
@@ -596,6 +607,20 @@ fn apply_denoiser_patches(hash: &str, base: usize, _rr_active: bool) {
     }
 }
 
+/// A quality level costs the same after another level as from the start.
+fn apply_level_patches(hash: &str, base: usize) {
+    let Some(build) = bogdy_game::identify(hash) else {
+        return;
+    };
+    for p in build.level_leftovers {
+        // SAFETY: checked `expect` bytes inside the mapped title image before title threads start.
+        match unsafe { bogdy_loader::patch(base + p.rva, p.expect, p.write) } {
+            Ok(()) => tracing::info!(patch = p.name, "quality levels: title code patched"),
+            Err(e) => tracing::warn!(patch = p.name, rva = format_args!("{:#x}", p.rva), "quality levels: patch skipped: {e}"),
+        }
+    }
+}
+
 /// The debugging aids (README): scheduled stack dumps.
 #[cfg(feature = "diagnostics")]
 fn diagnostics() {
@@ -651,11 +676,9 @@ impl LateDlls {
                     inner: &hle,
                     dlls: &mapped,
                 };
-                let resolver = bogdy_hle::modules::bink::SkipIntro {
-                    inner: &bogdy_loader::WithTitleDlls {
-                        inner: &old,
-                        dlls: &new,
-                    },
+                let resolver = bogdy_loader::WithTitleDlls {
+                    inner: &old,
+                    dlls: &new,
                 };
                 for (name, dll) in &new {
                     println!(
@@ -744,7 +767,7 @@ mod tests {
             use std::sync::atomic::{AtomicUsize, Ordering};
             static NEXT: AtomicUsize = AtomicUsize::new(0);
             let nonce = NEXT.fetch_add(1, Ordering::Relaxed);
-            let dir = std::env::temp_dir().join(format!("theseus-title-{}-{nonce}", std::process::id()));
+            let dir = std::env::temp_dir().join(format!("vodka-title-{}-{nonce}", std::process::id()));
             fs::create_dir(&dir).unwrap();
             Self(dir)
         }
@@ -859,6 +882,22 @@ mod tests {
         f.write("00000000/settings.ini", "legacy");
         preserve_zero_title_data(&f.0, ID);
         assert!(!f.0.join("7952987A").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recovery_skips_links_in_both_trees() {
+        use std::os::unix::fs::symlink;
+        let f = Fixture::legacy();
+        f.write("outside/source", "unrelated");
+        f.write("00000000/saves/blocked/slot", "old");
+        fs::create_dir_all(f.0.join("7952987A/saves")).unwrap();
+        symlink(f.0.join("outside"), f.0.join("00000000/saves/link")).unwrap();
+        symlink(f.0.join("outside"), f.0.join("7952987A/saves/blocked")).unwrap();
+        preserve_zero_title_data(&f.0, ID);
+        assert_eq!(f.read("7952987A/saves/user/slot"), "progress");
+        assert!(!f.0.join("7952987A/saves/link").exists());
+        assert!(!f.0.join("outside/slot").exists());
     }
 
     #[cfg(windows)]

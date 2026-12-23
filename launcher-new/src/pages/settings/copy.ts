@@ -41,6 +41,13 @@ export const settingCopy: Record<string, SettingCopy> = {
     impact: { GPU: 2, VRAM: 2 },
     tag: 'Beta',
   },
+  raw_reflections: {
+    label: 'Raw reflections (RR)',
+    description:
+      'Hands unfiltered reflections to VODKA RR (Ray Reconstruction) for sharper, fuller results. Needs DLSS and Ray Reconstruction on at launch, uses extra GPU time and is intended for NVIDIA RTX.',
+    impact: { GPU: 2, VRAM: 2 },
+    tag: 'Experimental',
+  },
   frame_generation: {
     label: 'Frame generation',
     description:

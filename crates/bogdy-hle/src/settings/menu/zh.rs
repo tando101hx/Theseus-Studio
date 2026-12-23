@@ -825,8 +825,58 @@ const TABLE: &[(&str, &str)] = &[
     ("高细节材质上的纹理保留细节的距离。", "高细节材质上的纹理保留细节的距离。"),
     ("高细节模型（无父模型）纹理保留细节的距离。", "高细节模型（无父模型）纹理保留细节的距离。"),
 ];
+
+// Theseus 2.5: strings added by the VODKA v0.9.1 merge (kept sorted for binary search).
+const EXTRA: &[(&str, &str)] = &[
+    ("16x anisotropic filtering", "16 倍各向异性过滤"),
+    ("Blends the neural picture with the game's own picture in linear light. Lower values keep more of the original lighting.", "在线性光空间把神经渲染画面与游戏原始画面混合。数值越低，保留的原始光照越多。"),
+    ("Choose Off to free F7 for another action.", "选择“关闭”可释放 F7 供其他操作使用。"),
+    ("Choose which corner of the screen shows the performance overlay.", "选择性能监控显示在屏幕的哪个角落。"),
+    ("Cinematic", "电影"),
+    ("Cycle the performance overlay between Off, Simple and Full. Choose Off to disable the shortcut.", "在关闭、简洁、完整之间切换性能监控。选择“关闭”可禁用快捷键。"),
+    ("Detail strength on character skin: Auto follows the model default, or set 0% to 100% live without recreating the model.", "角色皮肤细节强度：“自动”跟随模型默认值，也可在 0% 至 100% 间实时设置，无需重建模型。"),
+    ("Extra passes cost GPU time and VRAM. Cards with 8 GB or low available memory run at 1x even when you choose 2x or 3x.", "额外的遍数会消耗显卡时间与显存。即使选择 2 倍或 3 倍，8 GB 或可用显存较低的显卡仍会以 1 倍运行。"),
+    ("Fine surface detail and micro-contrast added by DLSS 5. Lower values reduce sharpening without lowering resolution.", "DLSS 5 添加的表面细节与微对比度。降低数值可减少锐化，不会降低分辨率。"),
+    ("First-person key", "第一人称按键"),
+    ("Full-detail reflections", "全细节反射"),
+    ("Keeps frames evenly spaced when the game runs below the frame rate limit. May add a little input delay.", "在游戏帧率低于帧率上限时让帧间隔更均匀，可能略微增加输入延迟。"),
+    ("Keeps roads, floors and walls sharp when seen at a low angle. Off uses the game's own, lower levels. Applies after a restart, which prepares some shaders again.", "低角度观察时让道路、地板与墙面保持清晰。关闭则使用游戏自带较低档位。重启后生效，并会重新准备部分着色器。"),
+    ("Lets DLSS 5 automatically mask characters and foreground elements (default on). Updates live.", "让 DLSS 5 自动遮罩角色与前景元素（默认开启）。实时更新。"),
+    ("Local contrast and tone mapping strength applied by DLSS 5 (default 0%). Updates live without recreating the model.", "DLSS 5 应用的局部对比度与色调映射强度（默认 0%）。实时更新，无需重建模型。"),
+    ("Lower values show more of the game behind the performance overlay, settings and notices. Text stays solid.", "数值越低，性能监控、设置与提示后方透出的游戏画面越多，文字保持不透明。"),
+    ("Model variant: Auto lets the driver choose, A is the main model, and B is the lighter, faster model.", "模型变体：“自动”由驱动选择，A 为主模型，B 为更轻更快的模型。"),
+    ("Natural", "自然"),
+    ("Natural keeps the game's exposure and colours. Standard and cinematic add stronger contrast and shadow darkening.", "“自然”保留游戏原始曝光与色彩；“标准”和“电影”会增强对比度并压暗阴影。"),
+    ("Neural Rendering auto mask", "神经渲染自动遮罩"),
+    ("Neural Rendering detail", "神经渲染细节"),
+    ("Neural Rendering local tone", "神经渲染局部色调"),
+    ("Neural Rendering passes", "神经渲染遍数"),
+    ("Neural Rendering preset", "神经渲染预设"),
+    ("Neural Rendering skin detail", "神经渲染皮肤细节"),
+    ("Neural Rendering strength", "神经渲染强度"),
+    ("Neural Rendering style", "神经渲染风格"),
+    ("Open or close settings. Reset to restore F10.", "打开或关闭设置。重置可恢复为 F10。"),
+    ("Performance overlay", "性能监控"),
+    ("Performance overlay key", "性能监控按键"),
+    ("Raw reflections", "原始反射（RR）"),
+    ("Reflections in water and glass look sharper. Costs some FPS. Applies after a restart.", "水面与玻璃中的反射更锐利，会消耗一定帧率。重启后生效。"),
+    ("Resize the settings menu and its text. The menu stays centered.", "调整设置菜单及其文字大小，菜单始终保持居中。"),
+    ("Settings menu key", "设置菜单按键"),
+    ("Sharp", "锐利"),
+    ("Sharp keeps fine texture detail when upscaling. Choose Soft if metal grating or fabric shimmers. Applies after a restart.", "“锐利”在超分时保留精细纹理细节；若金属格栅或织物闪动，请选“柔和”。重启后生效。"),
+    ("Sharper, fuller reflections, especially on water. Costs some FPS. If they fail, most of that stays until a restart. Needs DLSS with Ray Reconstruction, and both stay on while raw reflections run.", "更锐利、更完整的反射，尤其水面更明显。会消耗一定帧率；若运行失败，大部分代价会持续到重启。需要启用 DLSS 与光线重建，运行期间两者会保持开启。"),
+    ("Show a compact frame rate display or detailed performance statistics.", "显示简洁的帧率或详细性能统计。"),
+    ("Shows your character's view on foot and in vehicles. Requires game version 1.0.2.1.", "步行与载具中显示角色的第一人称视角。需要游戏版本 1.0.2.1。"),
+    ("Size of the performance overlay. Large sizes shrink to fit your screen.", "性能监控的大小。过大的尺寸会自动缩小以适应屏幕。"),
+    ("Smooth frame pacing", "平滑帧节奏"),
+    ("Soft", "柔和"),
+    ("Standard", "标准"),
+    ("Texture sharpness", "纹理锐度"),
+];
+
 fn lookup(s: &str) -> Option<&'static str> {
-    TABLE.binary_search_by_key(&s, |&(k, _)| k).ok().map(|i| TABLE[i].1)
+    EXTRA.binary_search_by_key(&s, |&(k, _)| k).ok().map(|i| EXTRA[i].1)
+        .or_else(|| TABLE.binary_search_by_key(&s, |&(k, _)| k).ok().map(|i| TABLE[i].1))
 }
 
 /// The Chinese rendering of one F10 string: the table first, then the

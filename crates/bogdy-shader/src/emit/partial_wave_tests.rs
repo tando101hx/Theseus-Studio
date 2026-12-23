@@ -1,4 +1,4 @@
-// Adapted from lanjak's LarpCity #5459 tests via lucasreis1, bogdy-rdna #51.
+// Adapted from lanjak's BogdyCity #5459 tests via lucasreis1, vodka-rdna #51.
 //! Regression tests for a masked binary16 wave sum.
 
 use super::{HostShader, lower};

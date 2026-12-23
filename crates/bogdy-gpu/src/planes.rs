@@ -33,7 +33,6 @@ SamplerState stretch : register(s0);
 cbuffer Params : register(b0) {
     float paper_white_nits;
     uint flags;
-    float exposure_mul;
     float reduction;
 };
 struct Corner {
@@ -77,57 +76,16 @@ float4 texel(Corner c) : SV_Target {
         col.rgb = nits_to_pq(lin2020 * paper_white_nits) * alpha;
         col.a = alpha;
     }
-    // Theseus 2.0: the first plane with an exposure offset (`BOGDY_EXPOSURE`).
-    if (exposure_mul != 1.0) {
-        if ((flags & 1u) != 0u) {
-            col.rgb = nits_to_pq(pq_to_nits(col.rgb) * exposure_mul);
-        } else {
-            float3 lin = pow(max(col.rgb, 0.0), 2.2) * exposure_mul;
-            col.rgb = pow(saturate(lin), 1.0 / 2.2);
-        }
-    }
     return col;
 }
 "#);
-
-/// The exposure offset in EV (`BOGDY_EXPOSURE` through
-/// `bogdy_core::switches`, the F10 row's value: -2.0 to +2.0, 0 off).
-pub fn exposure_ev() -> f32 {
-    parse_exposure(bogdy_core::switches::var("BOGDY_EXPOSURE").as_deref())
-}
-
-/// `BOGDY_EXPOSURE`'s text as EV: a number (an optional `ev` suffix),
-/// clamped to -2..=2; anything else 0.
-pub fn parse_exposure(text: Option<&str>) -> f32 {
-    let Some(t) = text else { return 0.0 };
-    let t = t.trim().trim_end_matches(|c: char| c.eq_ignore_ascii_case(&'e') || c.eq_ignore_ascii_case(&'v')).trim();
-    match t.parse::<f32>() {
-        Ok(v) if v.is_finite() => v.clamp(-2.0, 2.0),
-        _ => 0.0,
-    }
-}
-
-/// Whether an exposure offset other than 0 is asked for.
-pub(crate) fn exposure_active() -> bool {
-    exposure_ev().abs() > 1e-4
-}
-
-/// The F10 row's status: the offset and its factor while one is active.
-pub fn exposure_status() -> String {
-    let ev = exposure_ev();
-    if ev.abs() <= 1e-4 {
-        String::new()
-    } else {
-        format!("Exposure {ev:+.2} EV (x{:.2}).", ev.exp2())
-    }
-}
 
 /// Views of planes, in a heap of ours used as a ring: a view lasts until
 /// its list has run, and a present records one for each plane it draws.
 const VIEWS: u32 = 64;
 
 /// What the planes are drawn with: the heap of their views, the root
-/// signature, and a pipeline for each back buffer format, blending or not
+/// signature, and a pipeline for each back buffer format and pass kind
 /// (`None`: the host refused).
 struct Pass {
     views: ID3D12DescriptorHeap,
@@ -180,7 +138,7 @@ impl Pass {
                     Constants: D3D12_ROOT_CONSTANTS {
                         ShaderRegister: 0,
                         RegisterSpace: 0,
-                        Num32BitValues: 4,
+                        Num32BitValues: 3,
                     },
                 },
                 ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
@@ -232,6 +190,7 @@ impl Pass {
         }
     }
 
+    /// Pipeline for the target format and the layer being drawn.
     fn pipeline(&self, device: &ID3D12Device, format: DXGI_FORMAT, kind: PassKind) -> Option<ID3D12PipelineState> {
         let mut made = self.made.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((_, _, pipeline)) = made.iter().find(|m| (m.0, m.1) == (format.0, kind)) {
@@ -251,6 +210,7 @@ impl Pass {
     fn make(&self, device: &ID3D12Device, format: DXGI_FORMAT, kind: PassKind) -> windows::core::Result<ID3D12PipelineState> {
         use windows::core::s;
         let vs = crate::host::compile(SOURCE, s!("corner"), s!("vs_5_1"))?;
+        // The regular scene and UI shaders contain no correction math or branch.
         let entry = if kind == PassKind::Corrected { s!("correct_scene") } else { s!("texel") };
         let ps = crate::host::compile(SOURCE, entry, s!("ps_5_1"))?;
         let blend = kind == PassKind::Overlay;
@@ -318,6 +278,12 @@ pub(crate) enum Layer {
     Corrected(f32),
 }
 
+/// Records into `list`, a list of the layer's own, the draw of `plane`
+/// over all of `back`: `back` a render target of `size` and `format`,
+/// `plane` readable by pixel shaders and viewed as `viewed`; overlays blend
+/// over what `back` holds, scenes replace it. The draw sets the list's
+/// descriptor heap, root signature, pipeline, target, viewport, scissor
+/// and topology and puts none of them back. False if nothing was drawn.
 pub(crate) fn record(
     host: &crate::host::Host,
     list: &ID3D12GraphicsCommandList,
@@ -330,6 +296,22 @@ pub(crate) fn record(
 ) -> bool {
     let Some(pass) = pass(&host.device) else { return false };
     let Some(pipeline) = pass.pipeline(&host.device, format, layer.kind()) else { return false };
+    draw(pass, &host.device, list, &pipeline, host.rtv(0, Some(back), None), size, plane, viewed, layer, crate::hdr::hdr_active());
+    true
+}
+
+fn draw(
+    pass: &Pass,
+    device: &ID3D12Device,
+    list: &ID3D12GraphicsCommandList,
+    pipeline: &ID3D12PipelineState,
+    target: D3D12_CPU_DESCRIPTOR_HANDLE,
+    size: [u32; 2],
+    plane: &ID3D12Resource,
+    viewed: DXGI_FORMAT,
+    layer: Layer,
+    hdr: bool,
+) {
     let slot = pass.next.fetch_add(1, Ordering::Relaxed) % VIEWS;
     let view = D3D12_SHADER_RESOURCE_VIEW_DESC {
         Format: viewed,
@@ -341,29 +323,39 @@ pub(crate) fn record(
     };
     let cpu = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: pass.cpu + (slot * pass.step) as usize };
     let gpu = D3D12_GPU_DESCRIPTOR_HANDLE { ptr: pass.gpu + u64::from(slot * pass.step) };
-    let target = host.rtv(0, Some(back), None);
     // SAFETY: an open list; a slot of our heap; live resources and objects
     // (the pass's own live as long as the process).
     unsafe {
-        host.device.CreateShaderResourceView(plane, Some(&view), cpu);
+        device.CreateShaderResourceView(plane, Some(&view), cpu);
         crate::shows::wrote(cpu, Some(plane), "as a pass's view of a plane");
         list.SetDescriptorHeaps(&[Some(pass.views.clone())]);
         list.SetGraphicsRootSignature(&pass.root);
-        list.SetPipelineState(&pipeline);
+        list.SetPipelineState(pipeline);
         list.SetGraphicsRootDescriptorTable(0, gpu);
-        let hdr = crate::hdr::hdr_active();
         let blend = matches!(layer, Layer::Overlay);
-        let mut flags: u32 = if hdr && blend { 2 } else if hdr { 1 } else { 0 };
-        let exposure_mul = if matches!(layer, Layer::Scene) { exposure_ev().exp2() } else { 1.0f32 };
+        let mut flags: u32 = if hdr && blend {
+            2
+        } else if hdr {
+            1
+        } else {
+            0
+        };
         let reduction = if let Layer::Corrected(strength) = layer {
-            if matches!(viewed, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB) {
+            if matches!(
+                viewed,
+                DXGI_FORMAT_R8G8B8A8_UNORM_SRGB | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB
+            ) {
                 flags |= 4;
             }
             strength
         } else {
             0.0
         };
-        let constants = [crate::hdr::paper_white().to_bits(), flags, exposure_mul.to_bits(), reduction.to_bits()];
+        let constants = [
+            crate::hdr::paper_white().to_bits(),
+            flags,
+            reduction.to_bits(),
+        ];
         list.SetGraphicsRoot32BitConstants(1, constants.len() as u32, constants.as_ptr().cast(), 0);
         list.OMSetRenderTargets(1, Some(&target), false, None);
         list.RSSetViewports(&[D3D12_VIEWPORT {
@@ -374,23 +366,27 @@ pub(crate) fn record(
             MinDepth: 0.0,
             MaxDepth: 1.0,
         }]);
-        list.RSSetScissorRects(&[RECT { left: 0, top: 0, right: size[0] as i32, bottom: size[1] as i32 }]);
-        list.IASetPrimitiveTopology(windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY(4));
+        list.RSSetScissorRects(&[RECT {
+            left: 0,
+            top: 0,
+            right: size[0] as i32,
+            bottom: size[1] as i32,
+        }]);
+        list.IASetPrimitiveTopology(windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY(
+            4,
+        ));
         list.DrawInstanced(3, 1, 0, 0);
     }
-    true
 }
 
-#[cfg(test)]
-mod tests {
-    use super::parse_exposure;
-
-    #[test]
-    fn should_clamp_and_parse_exposure_when_given_text() {
-        assert_eq!(parse_exposure(None), 0.0);
-        assert_eq!(parse_exposure(Some("0.5")), 0.5);
-        assert_eq!(parse_exposure(Some("-1.0 EV")), -1.0);
-        assert_eq!(parse_exposure(Some("+9")), 2.0);
-        assert_eq!(parse_exposure(Some("off")), 0.0);
-    }
+#[cfg(all(test, windows))]
+#[test]
+fn color_filter_and_overlay_shader_compiles() {
+    use windows::core::s;
+    crate::host::compile(SOURCE, s!("corner"), s!("vs_5_1")).unwrap();
+    crate::host::compile(SOURCE, s!("texel"), s!("ps_5_1")).unwrap();
+    crate::host::compile(SOURCE, s!("correct_scene"), s!("ps_5_1")).unwrap();
 }
+
+#[cfg(all(test, windows))]
+mod tests;

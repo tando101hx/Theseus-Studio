@@ -4,8 +4,8 @@
 //! title's `ExecuteCommandLists` return as soon as host-side command lists are
 //! detached.
 //!
-//! Ported from LarpCity PR #5706 (`BOGDY_SUBMIT_AHEAD`, GPL-3.0-or-later) and
-//! adapted to BOGDY's queue (`VecDeque<Held>`, `WAITING_LEN` mirror,
+//! Ported from BogdyCity PR #5706 (`BOGDY_SUBMIT_AHEAD`, GPL-3.0-or-later) and
+//! adapted to VODKA's queue (`VecDeque<Held>`, `WAITING_LEN` mirror,
 //! `Releaser::Queue` pass accounting).
 //!
 //! What runs where:

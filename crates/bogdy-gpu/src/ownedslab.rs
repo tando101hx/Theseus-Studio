@@ -328,14 +328,13 @@ impl<H> ReuseSlabs<H> {
         Self { pools: Mutex::new([Vec::new(), Vec::new()]), counts, over_budget }
     }
 
-    fn sweep(&self, idle: impl Fn(u64) -> bool) {
+    fn sweep(&self, idle: impl Fn(u64) -> bool) -> Vec<ReuseHeap<H>> {
         let mut gone = Vec::new();
-        let Ok(mut pools) = self.pools.try_lock() else { return };
+        let Ok(mut pools) = self.pools.try_lock() else { return gone };
         for pool in pools.iter_mut() {
             gone.extend(pool.extract_if(.., |h| h.empty_since.is_some_and(&idle)));
         }
-        drop(pools);
-        drop(gone);
+        gone
     }
 }
 
@@ -524,34 +523,21 @@ pub(crate) fn reserved() -> u64 {
 fn budget_gate_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = crate::enabled_by_default("BOGDY_COPY_SLAB_BUDGET");
+        let on = std::env::var("BOGDY_COPY_SLAB_BUDGET").is_ok_and(|v| v.trim() == "1");
         tracing::info!(on, "perf: gate copy slab growth on card budget (BOGDY_COPY_SLAB_BUDGET)");
         on
     })
 }
 
-fn trim_idle<H>(slabs: &Mutex<Slabs<H>>, idle: impl Fn(u64) -> bool) {
-    let Ok(mut locked) = slabs.try_lock() else { return };
+fn trim_idle<H>(slabs: &Mutex<Slabs<H>>, idle: impl Fn(u64) -> bool) -> Vec<Now<H>> {
     let mut gone = Vec::new();
+    let Ok(mut locked) = slabs.try_lock() else { return gone };
     for bin in &mut locked.bins {
         if let Some(now) = bin.take_if(|n| Arc::strong_count(&n.book) == 1 && idle(n.last_used)) {
             gone.push(now);
         }
     }
-    drop(locked);
-    drop(gone);
-}
-
-const LOW_RAM_BYTES: u64 = 2 << 30;
-
-fn sweep_window(over_target: bool, tight_budget: bool, low_ram: bool) -> Option<(u64, u64)> {
-    if over_target || low_ram {
-        Some((2_000, 60))
-    } else if tight_budget {
-        Some((10_000, 300))
-    } else {
-        None
-    }
+    gone
 }
 
 /// Called by the once-per-second host sweep. External resource references
@@ -561,35 +547,26 @@ pub(crate) fn sweep() {
         return;
     }
     let Some(f) = crate::cardmem::figures().filter(|f| f.budget != 0) else { return };
-    let over_target = f.used > f.target();
-    let tight = crate::cardmem::tight_budget();
-    let low_ram = !over_target
-        && !tight
-        && crate::host::available_physical_ram().is_some_and(|avail| avail < LOW_RAM_BYTES);
-    let Some((ms, frames)) = sweep_window(over_target, tight, low_ram) else { return };
+    let (ms, frames) = if f.used > f.target() {
+        (2_000, 60)
+    } else if crate::cardmem::tight_budget() {
+        (10_000, 300)
+    } else {
+        return;
+    };
     let idle = |stamp| crate::host::long_ago(stamp, ms, frames);
     if reuse_enabled() {
-        REUSE_SLABS.sweep(|stamp| f.over_budget() || idle(stamp));
+        // Only empty heaps cross threads. Slot returns stay synchronous,
+        // and the Book stays with its heap through driver destruction.
+        let gone = REUSE_SLABS.sweep(|stamp| f.over_budget() || idle(stamp));
+        crate::host::release_each(gone, |h| h.size);
     } else {
-        trim_idle(&SLABS, idle);
+        let gone = trim_idle(&SLABS, idle);
+        crate::host::release_each(gone, |h| h.book.capacity);
     }
 }
 
-#[cfg(test)]
-mod sweep_window_tests {
-    use super::sweep_window;
-
-    #[test]
-    fn sweeps_idle_slabs_on_low_ram_even_under_vram_target() {
-        assert_eq!(sweep_window(false, false, false), None);
-        assert_eq!(sweep_window(false, true, false), Some((10_000, 300)));
-        assert_eq!(sweep_window(false, false, true), Some((2_000, 60)));
-        assert_eq!(sweep_window(true, false, false), Some((2_000, 60)));
-        assert_eq!(sweep_window(true, true, true), Some((2_000, 60)));
-    }
-}
-
-/// Owned-copy slab placement defaults on (VGLALALA, bogdy#1634).
+/// Owned-copy slab placement defaults on (VGLALALA, vodka#1634).
 fn enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     crate::perf_flags::env_bool(&ON, "BOGDY_COPY_SLAB", "owned-copy slab heaps")
@@ -847,7 +824,11 @@ mod tests {
         drop((full, fill));
         assert_eq!(releases.load(Relaxed), 1);
         assert_eq!(slabs.counts.kept.load(Relaxed), 4 * ALIGN);
-        slabs.sweep(|_| true);
+        let gone = slabs.sweep(|_| true);
+        assert!(slabs.pools.try_lock().unwrap()[PoolKind::Uploaded as usize].is_empty());
+        assert_eq!(slabs.counts.reserved.load(Relaxed), 4 * ALIGN);
+        assert_eq!(releases.load(Relaxed), 1);
+        drop(gone);
         assert_eq!(releases.load(Relaxed), 2);
         assert_eq!(slabs.counts.reserved.load(Relaxed), 0);
     }

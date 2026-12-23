@@ -42,6 +42,9 @@ pub enum Target {
     /// The most Frame Warp turns a frame, in degrees
     /// (`bogdy_gpu::framewarp::set_reach`).
     FrameWarpReach,
+    /// Adaptive pacing of the title's blocking flips
+    /// (`bogdy_gpu::frame::set_frame_pacing`): 0 off, 1 on (default).
+    FramePacing,
     /// What answers the title's upscaler (`bogdy_gpu::dlss`): 0 the
     /// title's own, 1 DLSS, 2 FSR.
     Upscaler,
@@ -59,6 +62,29 @@ pub enum Target {
     /// The size its model works at, each side as a part of the picture's
     /// (`bogdy_gpu::dlss::nr::ask_scale`): 1, 0.75, 0.5 or 0.25.
     NeuralRenderingScale,
+    /// Number of stacked DLSS 5 passes per frame (`bogdy_gpu::dlss::nr::ask_passes`):
+    /// 1 (default), 2 or 3.
+    NeuralRenderingPasses,
+    /// DLSS 5 style (`bogdy_gpu::dlss::nr::ask_style`): 0 standard, 1 natural
+    /// (default), 2 cinematic.
+    NeuralRenderingStyle,
+    /// DLSS 5 linear-light blend strength (`bogdy_gpu::dlss::nr::ask_strength`):
+    /// 0.2 to 1.0.
+    NeuralRenderingStrength,
+    /// DLSS 5 local structure / micro-contrast (`bogdy_gpu::dlss::nr::ask_detail`):
+    /// 0.0 to 1.0.
+    NeuralRenderingDetail,
+    /// DLSS 5 local tone strength (`bogdy_gpu::dlss::nr::ask_local_tone`):
+    /// 0.0 (default) to 1.0.
+    NeuralRenderingLocalTone,
+    /// DLSS 5 skin detail strength (`bogdy_gpu::dlss::nr::ask_skin_detail`):
+    /// -1.0 (auto) or 0.0 to 1.0.
+    NeuralRenderingSkinDetail,
+    /// DLSS 5 automatic character/foreground mask (`bogdy_gpu::dlss::nr::ask_auto_mask`):
+    /// 1 on (default), 0 off.
+    NeuralRenderingAutoMask,
+    /// DLSS 5 model preset (`bogdy_gpu::dlss::nr::ask_preset`): 0 auto, 1 A, 2 B.
+    NeuralRenderingPreset,
     /// The pictures frame generation makes to each of the title's frames
     /// (`bogdy_gpu::dlssfg`): 0 none, 1 to 3.
     FrameGeneration,
@@ -67,6 +93,19 @@ pub enum Target {
     /// The levels below the title's choice every streamed texture is asked
     /// for (`bogdy_gpu::cardmem` `ask_texture_drop`): 0 to 2.
     TextureDetail,
+    /// How much of the bias the title gives its material textures for the
+    /// upscaler is used (`bogdy_gpu::ask_texture_sharpness`): 0 all of it
+    /// (default), 1 one level softer, 2 none.
+    TextureSharpness,
+    /// Whether the title's anisotropic samplers filter at 16x
+    /// (`bogdy_gpu::ask_aniso16`): 0 at its own level, 1 at 16x (default).
+    AnisotropicFiltering,
+    /// Whether reflections are traced on the full grid at every quality level, as the
+    /// title's Ultra does (`apps/bogdy`, `gi_ultra`): 0 the level's own, 1 the full grid.
+    FullReflections,
+    /// Whether the title hands its reflections on unfiltered for Ray Reconstruction to clean
+    /// (`bogdy_gpu::rrraw`): 0 off, 1 on.
+    RawReflections,
     /// The title's first-person camera: 0 off, 1 on.
     FirstPerson,
     /// Horizontal field of view in whole degrees at 16:9. Default leaves the camera alone.
@@ -95,8 +134,10 @@ pub enum Target {
     TrafficDensity,
     /// Live reduction of the picture's yellow cast (`bogdy_gpu::color_filter`).
     ColorFilter,
-    /// F9 performance overlay size relative to the monitor's text scale.
+    /// Performance overlay size relative to the monitor's text scale.
     PanelScale,
+    /// Host virtual key for cycling the performance overlay. Zero disables it.
+    PanelKey(&'static str),
     /// Live override of the launcher rain fix. Default follows BOGDY_RAIN_FIX.
     RainFix,
     /// VarIableWeather 0.2.2 mod toggle (`mods/VarIableWeather.ini` `[weather] enabled`).
@@ -107,6 +148,7 @@ pub enum Target {
     /// (`bogdy_gpu::overlay::advisor::Mode`): 0 off, 1 auto (problems only,
     /// default), 2 always.
     PerfAlerts,
+    PerfOverlay,
     /// How strong one of the pad's sticks is (`bogdy_hle` `gameinput::sticks`).
     StickSensitivity(Stick),
     /// How one of the pad's sticks answers small moves: 0 linear, 1 quadratic.
@@ -257,13 +299,26 @@ impl Target {
             Target::RayReconstruction => Some("off"),
             Target::NeuralRendering => Some("off"),
             Target::NeuralRenderingScale => Some("100%"),
+            Target::NeuralRenderingPasses => Some("1x"),
+            Target::NeuralRenderingStyle => Some("natural"),
+            Target::NeuralRenderingStrength => Some("100%"),
+            Target::NeuralRenderingDetail => Some("100%"),
+            Target::NeuralRenderingLocalTone => Some("0%"),
+            Target::NeuralRenderingSkinDetail => Some("auto"),
+            Target::NeuralRenderingAutoMask => Some("on"),
+            Target::NeuralRenderingPreset => Some("auto"),
             Target::Sharpener => Some("rcas"),
             Target::Reflex => Some("on"),
             Target::FrameWarp => Some("off"),
             Target::FrameWarpReach => Some("1.9"),
+            Target::FramePacing => Some("on"),
             Target::FrameGeneration => Some("off"),
             Target::FrameGenerator => Some("DLSS where the card has it, else FSR"),
             Target::TextureDetail => Some("full"),
+            Target::TextureSharpness => Some("sharp"),
+            Target::AnisotropicFiltering => Some("on"),
+            Target::FullReflections => Some("off"),
+            Target::RawReflections => Some("off"),
             Target::FirstPerson => Some("off"),
             Target::FirstPersonFov => Some("game"),
             Target::ScreenEffect(_) => Some("on"),
@@ -273,7 +328,9 @@ impl Target {
             Target::RainFix => Some("launcher"),
             Target::VariableWeather => Some("on"),
             Target::LeonidaCue => Some("off"),
+            Target::PanelKey(default) => Some(default),
             Target::PerfAlerts => Some("auto"),
+            Target::PerfOverlay => Some("off"),
             Target::ColorFilter => Some("0%"),
             Target::StickCurve(_) => Some("linear"),
             Target::DrawScale
@@ -303,15 +360,28 @@ impl Target {
             | Target::Reflex
             | Target::FrameWarp
             | Target::FrameWarpReach
+            | Target::FramePacing
             | Target::Upscaler
             | Target::Sharpening
             | Target::Sharpener
             | Target::RayReconstruction
             | Target::NeuralRendering
             | Target::NeuralRenderingScale
+            | Target::NeuralRenderingPasses
+            | Target::NeuralRenderingStyle
+            | Target::NeuralRenderingStrength
+            | Target::NeuralRenderingDetail
+            | Target::NeuralRenderingLocalTone
+            | Target::NeuralRenderingSkinDetail
+            | Target::NeuralRenderingAutoMask
+            | Target::NeuralRenderingPreset
             | Target::FrameGeneration
             | Target::FrameGenerator
             | Target::TextureDetail
+            | Target::TextureSharpness
+            | Target::AnisotropicFiltering
+            | Target::FullReflections
+            | Target::RawReflections
             | Target::FirstPerson
             | Target::FirstPersonFov
             | Target::ScreenEffect(_)
@@ -325,7 +395,9 @@ impl Target {
             | Target::RainFix
             | Target::VariableWeather
             | Target::LeonidaCue
+            | Target::PanelKey(_)
             | Target::PerfAlerts
+            | Target::PerfOverlay
             | Target::StickSensitivity(_)
             | Target::StickCurve(_)
             | Target::Switch(_)
@@ -526,6 +598,28 @@ pub struct Setting {
 }
 
 impl Setting {
+    /// Shared by settings.ini readers in the launcher and runtime. Aliases
+    /// resolve only to declared choices, never an arbitrary virtual key.
+    pub fn choice_index(&self, value: &str) -> Option<usize> {
+        let value = if matches!(self.target, Target::PanelKey(_)) {
+            match value.to_ascii_lowercase().as_str() {
+                "none" | "disabled" => "off",
+                "ins" => "insert",
+                "pgup" | "page up" => "pageup",
+                "pgdn" | "page down" => "pagedown",
+                "scrlk" | "scroll lock" => "scrolllock",
+                "prtsc" | "print screen" => "printscreen",
+                _ => value,
+            }
+        } else {
+            value
+        };
+        self.choices.iter().position(|c| c.text.eq_ignore_ascii_case(value)).or_else(|| {
+            let number = value.parse::<f64>().ok()?;
+            self.choices.iter().position(|c| (c.value - number).abs() < 1e-4)
+        })
+    }
+
     /// The launcher calls the profile-dependent upscaler default Auto.
     pub fn is_default_value(&self, value: &str) -> bool {
         value.eq_ignore_ascii_case("default")
@@ -589,6 +683,29 @@ const DRAW_SCALE: &[Choice] = &[
     c("100%", 1.0),
     c("125%", 1.25),
     c("150%", 1.50),
+];
+// The overlay takes precedence over F5 through F8. Reserve F10 for menu recovery.
+const PANEL_KEYS: &[Choice] = &[
+    c("f1", 0x70 as f64),
+    c("f2", 0x71 as f64),
+    c("f3", 0x72 as f64),
+    c("f4", 0x73 as f64),
+    c("f5", 0x74 as f64),
+    c("f6", 0x75 as f64),
+    c("f7", 0x76 as f64),
+    c("f8", 0x77 as f64),
+    c("f9", 0x78 as f64),
+    c("f11", 0x7A as f64),
+    c("f12", 0x7B as f64),
+    c("insert", 0x2D as f64),
+    c("home", 0x24 as f64),
+    c("end", 0x23 as f64),
+    c("pageup", 0x21 as f64),
+    c("pagedown", 0x22 as f64),
+    c("pause", 0x13 as f64),
+    c("scrolllock", 0x91 as f64),
+    c("printscreen", 0x2C as f64),
+    c("off", 0x00 as f64),
 ];
 const PANEL_SCALES: &[Choice] = &[
     c("75%", 0.75),
@@ -793,7 +910,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "hdr_paper_white",
         page: Page::Picture,
         label: "HDR HUD brightness",
-        about: "Brightness of the HUD, the game's menus and the F9 and F10 overlays in HDR, in nits. The default is 150.",
+        about: "Brightness of the HUD, the game's menus and the performance and settings overlays in HDR, in nits. The default is 150.",
         target: Target::HdrPaperWhite,
         choices: HDR_PAPER_WHITES,
         when: When::Now,
@@ -811,6 +928,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("20", 20.0), c("30", 30.0), c("40", 40.0), c("60", 60.0), c("120", 120.0)],
         when: When::Now,
         env: Some("BOGDY_FRAME_RATE"),
+    },
+    Setting {
+        key: "frame_pacing",
+        page: Page::Picture,
+        label: "Smooth frame pacing",
+        about: "Keeps frames evenly spaced when the game runs below the frame rate limit. May add a little input delay.",
+        target: Target::FramePacing,
+        choices: SWITCH,
+        when: When::Now,
+        env: Some("BOGDY_FRAME_PACING"),
     },
     Setting {
         key: "upscaler",
@@ -882,6 +1009,16 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("BOGDY_RR"),
     },
     Setting {
+        key: "raw_reflections",
+        page: Page::Picture,
+        label: "Raw reflections",
+        about: "Sharper, fuller reflections: the title hands them on unfiltered and Ray Reconstruction cleans them. Costs GPU time. Needs DLSS with ray_reconstruction on at the start; both stay on while they run.",
+        target: Target::RawReflections,
+        choices: &[c("off", 0.0), c("on", 1.0)],
+        when: When::Start("the title is patched for it at the start"),
+        env: Some("BOGDY_RR_RAW"),
+    },
+    Setting {
         key: "neural_rendering",
         page: Page::Picture,
         label: "Neural Rendering (DLSS 5)",
@@ -898,6 +1035,86 @@ pub const SETTINGS: &[Setting] = &[
         about: "Sets the model resolution. Lower settings reduce GPU work and fine detail. The display resolution stays the same.",
         target: Target::NeuralRenderingScale,
         choices: &[c("100%", 1.0), c("75%", 0.75), c("50%", 0.5), c("25%", 0.25)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "neural_rendering_passes",
+        page: Page::Picture,
+        label: "Neural Rendering passes",
+        about: "Extra passes cost GPU time and VRAM. Cards with 8 GB or low available memory run at 1x even when you choose 2x or 3x.",
+        target: Target::NeuralRenderingPasses,
+        choices: &[c("1x", 1.0), c("2x", 2.0), c("3x", 3.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "neural_rendering_style",
+        page: Page::Picture,
+        label: "Neural Rendering style",
+        about: "Natural keeps the game's exposure and colours. Standard and cinematic add stronger contrast and shadow darkening.",
+        target: Target::NeuralRenderingStyle,
+        choices: &[c("natural", 1.0), c("standard", 0.0), c("cinematic", 2.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "neural_rendering_strength",
+        page: Page::Picture,
+        label: "Neural Rendering strength",
+        about: "Blends the neural picture with the game's own picture in linear light. Lower values keep more of the original lighting.",
+        target: Target::NeuralRenderingStrength,
+        choices: &[c("100%", 1.0), c("80%", 0.8), c("60%", 0.6), c("40%", 0.4), c("20%", 0.2)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "neural_rendering_detail",
+        page: Page::Picture,
+        label: "Neural Rendering detail",
+        about: "Fine surface detail and micro-contrast added by DLSS 5. Lower values reduce sharpening without lowering resolution.",
+        target: Target::NeuralRenderingDetail,
+        choices: &[c("100%", 1.0), c("75%", 0.75), c("50%", 0.5), c("25%", 0.25), c("0%", 0.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "neural_rendering_local_tone",
+        page: Page::Picture,
+        label: "Neural Rendering local tone",
+        about: "Local contrast and tone mapping strength applied by DLSS 5 (default 0%). Updates live without recreating the model.",
+        target: Target::NeuralRenderingLocalTone,
+        choices: &[c("0%", 0.0), c("25%", 0.25), c("50%", 0.5), c("75%", 0.75), c("100%", 1.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "neural_rendering_skin_detail",
+        page: Page::Picture,
+        label: "Neural Rendering skin detail",
+        about: "Detail strength on character skin: Auto follows the model default, or set 0% to 100% live without recreating the model.",
+        target: Target::NeuralRenderingSkinDetail,
+        choices: &[c("auto", -1.0), c("0%", 0.0), c("25%", 0.25), c("50%", 0.5), c("75%", 0.75), c("100%", 1.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "neural_rendering_auto_mask",
+        page: Page::Picture,
+        label: "Neural Rendering auto mask",
+        about: "Lets DLSS 5 automatically mask characters and foreground elements (default on). Updates live.",
+        target: Target::NeuralRenderingAutoMask,
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "neural_rendering_preset",
+        page: Page::Picture,
+        label: "Neural Rendering preset",
+        about: "Model variant: Auto lets the driver choose, A is the main model, and B is the lighter, faster model.",
+        target: Target::NeuralRenderingPreset,
+        choices: &[c("auto", 0.0), c("A", 1.0), c("B", 2.0)],
         when: When::Now,
         env: None,
     },
@@ -955,11 +1172,41 @@ pub const SETTINGS: &[Setting] = &[
         key: "texture_detail",
         page: Page::Picture,
         label: "Texture detail",
-        about: "Streamed textures one or two levels coarser than the title asks for, at every distance: each level down takes about three quarters off the nearest textures' memory on the card. For a card whose memory fills (the VRAM row of the panel, F9).",
+        about: "Streamed textures one or two levels coarser than the title asks for, at every distance: each level down takes about three quarters off the nearest textures' memory on the card. For a card whose memory fills (the VRAM row of the performance overlay).",
         target: Target::TextureDetail,
         choices: &[c("full", 0.0), c("1 level down", 1.0), c("2 levels down", 2.0)],
         when: When::Now,
         env: Some("BOGDY_TEXTURE_DETAIL"),
+    },
+    Setting {
+        key: "texture_sharpness",
+        page: Page::Picture,
+        label: "Texture sharpness",
+        about: "Sharp keeps fine texture detail when upscaling, as the title asks. Soft is one level softer, for grating or fabric that shimmers. Off looks blurry.",
+        target: Target::TextureSharpness,
+        choices: &[c("sharp", 0.0), c("soft", 1.0), c("off", 2.0)],
+        when: When::Start("the title's samplers are made with it once, at start"),
+        env: Some("BOGDY_SECONDARY_MIP_BIAS"),
+    },
+    Setting {
+        key: "anisotropic_filtering",
+        page: Page::Picture,
+        label: "16x anisotropic filtering",
+        about: "Keeps roads, floors and walls sharp when seen at a low angle. Off uses the title's own, lower levels. A change prepares some pipelines again.",
+        target: Target::AnisotropicFiltering,
+        choices: &[c("off", 0.0), c("on", 1.0)],
+        when: When::Start("the title's samplers and pipelines are made with it"),
+        env: Some("BOGDY_ANISO_16"),
+    },
+    Setting {
+        key: "full_reflections",
+        page: Page::Picture,
+        label: "Full-detail reflections",
+        about: "Traces ray-traced reflections at full detail at every quality level, as the title's Ultra does. Costs GPU time.",
+        target: Target::FullReflections,
+        choices: &[c("off", 0.0), c("on", 1.0)],
+        when: When::Start("the title's quality table is changed at the start"),
+        env: Some("BOGDY_FULL_REFLECTIONS"),
     },
     Setting {
         key: "depth_of_field",
@@ -985,7 +1232,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "first_person",
         page: Page::Picture,
         label: "First-person view",
-        about: "Switches to the character's view on foot and while driving. F7 also toggles it. Game build 1.0.2.1 only.",
+        about: "Switches to the character's view on foot and while driving. Game build 1.0.2.1 only.",
         target: Target::FirstPerson,
         choices: SWITCH,
         when: When::Now,
@@ -1006,6 +1253,16 @@ pub const SETTINGS: &[Setting] = &[
         ],
         when: When::Now,
         env: None,
+    },
+    Setting {
+        key: "color_filter",
+        page: Page::Picture,
+        label: "Colour filter",
+        about: "Reduces the yellow cast in the picture. 0% leaves it unchanged; 100% gives the strongest correction.",
+        target: Target::ColorFilter,
+        choices: COLOR_FILTER_REDUCTION,
+        when: When::Now,
+        env: Some("BOGDY_COLOR_FILTER"),
     },
     Setting {
         key: "vignette",
@@ -1205,14 +1462,54 @@ pub const SETTINGS: &[Setting] = &[
         env: None,
     },
     Setting {
+        key: "menu_key",
+        page: Page::Picture,
+        label: "Settings menu key",
+        about: "Open or close settings. Reset to restore F10.",
+        target: Target::PanelKey("f10"),
+        choices: &[PANEL_KEYS[0], PANEL_KEYS[1], PANEL_KEYS[2], PANEL_KEYS[3], c("f10", 121.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "first_person_key",
+        page: Page::Picture,
+        label: "First-person key",
+        about: "Choose Off to free F7 for another action.",
+        target: Target::PanelKey("f7"),
+        choices: &[c("f7", 118.0), c("off", 0.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "perf_overlay",
+        page: Page::Picture,
+        label: "Performance overlay",
+        about: "Show a compact frame rate display or detailed performance statistics.",
+        target: Target::PerfOverlay,
+        choices: &[c("off", 0.0), c("simple", 1.0), c("full", 2.0)],
+        when: When::Now,
+        env: Some("BOGDY_PERF_OVERLAY"),
+    },
+    Setting {
         key: "panel_scale",
         page: Page::Picture,
         label: "Performance overlay size",
-        about: "Resize the F9 performance overlay and its text. Large sizes shrink to fit the screen.",
+        about: "Resize the performance overlay and its text. Large sizes shrink to fit the screen.",
         target: Target::PanelScale,
         choices: PANEL_SCALES,
         when: When::Now,
         env: Some("BOGDY_PANEL_SCALE"),
+    },
+    Setting {
+        key: "panel_key",
+        page: Page::Picture,
+        label: "Performance overlay key",
+        about: "Cycle the performance overlay between Off, Simple and Full. Choose Off to disable the shortcut.",
+        target: Target::PanelKey("f9"),
+        choices: PANEL_KEYS,
+        when: When::Now,
+        env: Some("BOGDY_PANEL_KEY"),
     },
     Setting {
         key: "perf_alerts",
@@ -1587,7 +1884,11 @@ pub const SETTINGS: &[Setting] = &[
     untested("ped_prop_max_texture_quality", "People props texture limit", "Highest texture quality of people's props.", 0x580, Kind::I32, QUALITY, When::Now),
     untested("pom_quality", "Parallax occlusion quality", "Quality of parallax occlusion mapping.", 0x584, Kind::I32, QUALITY, When::Now),
     untested("rt_directional_shadows", "Ray-traced sun shadows", "Ray-traced shadows of the sun.", 0x588, Kind::I32, QUALITY, When::Now),
-    untested("rt_local_shadows", "Ray-traced local shadows", "Ray-traced shadows of local lights.", 0x58c, Kind::I32, QUALITY, When::Now),
+    // The scene these are traced in (0x84CEA58) is made once, at the start, with 33 instance lists above Low and
+    // one at Low. The title reads the field again at any frame reset (0x5B28110), and between Low and the rest it
+    // does not hold: turned up, the passes read past the one list (0x4EAB820); turned down, the bit lists shrink to
+    // Low's size (0x5B28160) under a scene that still has more (0x3283045), and the heap breaks.
+    untested("rt_local_shadows", "Ray-traced local shadows", "Ray-traced shadows of local lights.", 0x58c, Kind::I32, QUALITY, When::Start("the title makes the scene they are traced in once, at start")),
     untested("rt_lod_light_shadows", "Ray-traced distant lights", "Ray-traced shadows of distant lights.", 0x590, Kind::Bool, SWITCH, When::Now),
     untested("rt_dynamic_shadows", "Ray-traced moving shadows", "Ray-traced shadows of moving objects.", 0x591, Kind::Bool, SWITCH, When::Now),
     untested("shadow_alpha_shadow_quality", "See-through shadow quality", "Quality of shadows of see-through surfaces.", 0x59c, Kind::I32, QUALITY, When::Now),
@@ -1963,6 +2264,26 @@ mod tests {
     }
 
     #[test]
+    fn neural_rendering_controls_are_live_picture_settings_with_no_environment_lock() {
+        for (key, default) in [
+            ("neural_rendering_passes", "1x"),
+            ("neural_rendering_style", "natural"),
+            ("neural_rendering_strength", "100%"),
+            ("neural_rendering_detail", "100%"),
+            ("neural_rendering_local_tone", "0%"),
+            ("neural_rendering_skin_detail", "auto"),
+            ("neural_rendering_auto_mask", "on"),
+            ("neural_rendering_preset", "auto"),
+        ] {
+            let def = SETTINGS.iter().find(|s| s.key == key).unwrap();
+            assert_eq!((def.page, def.when, def.env), (Page::Picture, When::Now, None), "{key}");
+            assert_eq!(def.target.layer_default(), Some(default), "{key}");
+            assert!(def.choices.iter().any(|c| c.text == default), "{key}");
+            assert!(!def.target.in_block() && !def.at_launch() && !def.ini_only(), "{key}");
+        }
+    }
+
+    #[test]
     fn rain_fix_is_a_live_override_with_an_editable_default() {
         let def = SETTINGS.iter().find(|s| s.key == "rain_fix").unwrap();
         assert_eq!(def.page, Page::Picture);
@@ -1971,6 +2292,17 @@ mod tests {
         assert_eq!(def.choices, SWITCH);
         assert_eq!(def.env, None, "the launcher must not lock the F10 switch");
         assert_eq!(def.target.layer_default(), Some("launcher"));
+        assert!(!def.target.in_block() && !def.at_launch() && !def.ini_only());
+        assert!(def.label.len() < 32 && lines(def.about, 74) <= 2);
+    }
+
+    #[test]
+    fn frame_pacing_is_a_live_switch_that_defaults_to_on() {
+        let def = SETTINGS.iter().find(|s| s.key == "frame_pacing").unwrap();
+        assert_eq!((def.page, def.target, def.when), (Page::Picture, Target::FramePacing, When::Now));
+        assert_eq!(def.choices, SWITCH);
+        assert_eq!(def.env, Some("BOGDY_FRAME_PACING"));
+        assert_eq!(def.target.layer_default(), Some("on"));
         assert!(!def.target.in_block() && !def.at_launch() && !def.ini_only());
         assert!(def.label.len() < 32 && lines(def.about, 74) <= 2);
     }
@@ -2042,7 +2374,8 @@ mod tests {
         assert!(def.about.contains("F11") && !def.about.contains('\u{2014}'));
         // Next to the performance overlay's own option.
         let at = |key| SETTINGS.iter().position(|s| s.key == key).unwrap();
-        assert_eq!(at("perf_alerts"), at("panel_scale") + 1);
+        assert_eq!(at("panel_key"), at("panel_scale") + 1);
+        assert_eq!(at("perf_alerts"), at("panel_key") + 1);
     }
 
     #[test]

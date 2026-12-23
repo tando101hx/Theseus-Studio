@@ -13,7 +13,7 @@ use layout::Layout;
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct PerfView {
-    /// The version of the `bogdy.exe` that runs.
+    /// The version of the `vodka.exe` that runs.
     pub version: String,
     /// The title's own frames a second, over the last second.
     pub fps: Option<f32>,
@@ -104,6 +104,23 @@ mod tests {
     use super::*;
     use super::layout::Block;
     use crate::Pool;
+
+    #[test]
+    fn whole_pc_load_changes_color_without_moving_ram() {
+        let geometry = |pc| {
+            let cpu = Some(Cpu { own: 69.0, pc, busiest_thread: None });
+            let full = Some(Box::new(Full { cpu, ..Full::default() }));
+            let view = PerfView { full, ..PerfView::default() };
+            let layout = Layout::new(&view);
+            assert!(layout.blocks.iter().any(|(_, block)| matches!(
+                block, Block::Meter { label: "Whole PC", warn, .. } if *warn == (pc >= 90.0)
+            )));
+            let ram = layout.blocks.iter().find(|(_, b)| matches!(b, Block::Meter { label: "RAM", .. })).unwrap();
+            (layout.size.height, ram.0.y)
+        };
+        assert_eq!(geometry(88.0), geometry(89.0));
+        assert_eq!(geometry(89.0), geometry(90.0));
+    }
 
     fn check_size(view: &PerfView, scale: f32) {
         let size = view.size();

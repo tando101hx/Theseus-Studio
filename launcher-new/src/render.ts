@@ -756,10 +756,10 @@ function renderPathSettingRow(key: keyof Paths): string {
 
 // Theseus 2.2: NVIDIA-only / runtime-download options hidden from the launcher.
 const HIDDEN_KEYS = new Set(['dlssPreset', 'dlssInt8', 'useMfgUnlocker', 'mfgUnlocker', 'reflex', 'frame_warp', 'frame_warp_reach',
-  'ray_reconstruction', 'neural_rendering', 'neural_rendering_scale', 'dlss_preset', 'nvapi_cvv', 'autoRuntimes'])
+  'neural_rendering', 'neural_rendering_scale', 'dlss_preset', 'nvapi_cvv', 'autoRuntimes'])
 
 function renderFieldByKey(key: string): string {
-  if (HIDDEN_KEYS.has(key)) return ''
+  if (HIDDEN_KEYS.has(key) || key.startsWith('neural_rendering')) return ''
   if (key === 'aspectRatio') return renderAspectRatioRow()
   const def = state.definitions.get(key)
   if (def) return renderTitleSettingRow(def)

@@ -289,7 +289,7 @@ fn source_stamp(settings: &[u8; 32], warp: bool) -> [u8; 32] {
         *hash.finalize().as_bytes()
     });
     let mut hash = blake3::Hasher::new();
-    hash.update(b"bogdy source\0");
+    hash.update(b"vodka source\0");
     hash.update(normalized);
     hash.update(&key::unhex::<32>(key::SOURCES_DIGEST).unwrap());
     hash.update(settings);
@@ -511,7 +511,7 @@ fn output_key(
     container: &[u8],
 ) -> CacheKey {
     let input = [
-        b"bogdy out\0".as_slice(),
+        b"vodka out\0".as_slice(),
         &FORMAT.to_le_bytes(),
         signature,
         &digest.to_be_bytes(),
@@ -1050,7 +1050,7 @@ pub fn finish_canaries() -> Result<usize, String> {
 }
 
 /// The cache file format's name. `VSH5`: adds promoted root/table bindings,
-/// `raw_uav_shift_base`, and `packed_shifts` (with BOGDY's BLAKE3 entry digest);
+/// `raw_uav_shift_base`, and `packed_shifts` (with VODKA's BLAKE3 entry digest);
 /// older formats are ignored and translated again.
 const MAGIC: &[u8; 4] = b"VSH5";
 const STAGES: [HwStage; 8] = [
@@ -1101,7 +1101,7 @@ pub const FORMAT: u32 = key::BODY_FORMAT;
 
 fn digest_body_bytes(body: &[u8]) -> u64 {
     let mut hash = blake3::Hasher::new();
-    hash.update(b"bogdy translation body\0");
+    hash.update(b"vodka translation body\0");
     hash.update(&FORMAT.to_le_bytes());
     hash.update(body);
     u64::from_be_bytes(hash.finalize().as_bytes()[..8].try_into().unwrap())
@@ -1115,7 +1115,7 @@ pub fn abi_digest(shader: &HostShader) -> [u8; 32] {
     let mut abi = shader.clone();
     abi.dxil.clear();
     let mut hash = blake3::Hasher::new();
-    hash.update(b"bogdy translation abi\0");
+    hash.update(b"vodka translation abi\0");
     hash.update(&encode_body(&abi));
     *hash.finalize().as_bytes()
 }

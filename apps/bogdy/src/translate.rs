@@ -522,7 +522,9 @@ fn translate_program(
             if let (Some(r), Some(i), Some(s)) = (res, raised, structured) {
                 let label = || format!("{} {:?}", example(), p.stage);
                 *counter(t, p.stage, 0) += 1;
-                match emit::emit(container, p, &program, &s, &i, &r) {
+                let result = emit::emit(container, p, &program, &s, &i, &r);
+                digests::report_placement_skip();
+                match result {
                     Ok(mut shader) => {
                         *counter(t, p.stage, 1) += 1;
                         emitted = true;
@@ -1221,7 +1223,7 @@ mod tests {
     #[test]
     fn offline_workers_use_the_requested_stack_without_a_device() {
         // Use a child so other tests never see a changed environment.
-        const CHILD: &str = "BOGDY_TEST_OFFLINE_STACK";
+        const CHILD: &str = "VODKA_TEST_OFFLINE_STACK";
         if std::env::var_os(CHILD).is_none() {
             let test = std::thread::current();
             let output = std::process::Command::new(std::env::current_exe().unwrap())

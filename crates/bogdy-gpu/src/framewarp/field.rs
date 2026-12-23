@@ -1,5 +1,5 @@
 //! DLSS-G bidirectional distortion field for a rotation about the camera center.
-//! Adapted from tomk134/bogdy-fw, fw4 (02792df2492a711c77b4903384f251dcb30741f6).
+//! Adapted from tomk134/vodka-fw, fw4 (02792df2492a711c77b4903384f251dcb30741f6).
 //! With no translation, the two clip transforms give both mappings directly at
 //! any depth. There is no depth SRV, inverse search or per-frame descriptor edit.
 
@@ -233,6 +233,7 @@ impl Field {
                 )
                 .map_err(|e| format!("field texture {size:?}: {e}"))?;
             let texture = texture.ok_or("missing field texture")?;
+            crate::hostmem::committed(crate::hostmem::Pool::FrameGen, &props, &texture);
             let heap: ID3D12DescriptorHeap = device
                 .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
                     Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,

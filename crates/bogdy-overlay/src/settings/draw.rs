@@ -199,6 +199,30 @@ fn card(c: &mut Canvas, t: &Theme, rect: Rect) {
     c.outline(rect, 10.0, 1.0, t.line);
 }
 
+fn vram_suffix(target: Option<u64>, budget: u64) -> String {
+    let (limit, label) = match target {
+        Some(n) if n > 0 => (n, "target"),
+        _ if budget > 0 => (budget, "budget"),
+        _ => return " GiB".into(),
+    };
+    format!(" / {:.1} GiB {label}", limit as f64 / 1_073_741_824.0)
+}
+
+#[test]
+fn vram_label_distinguishes_target_from_budget_and_fits_the_card() {
+    let gib = 1u64 << 30;
+    assert_eq!(vram_suffix(Some(12 * gib), 16 * gib), " / 12.0 GiB target");
+    assert_eq!(vram_suffix(None, 16 * gib), " / 16.0 GiB budget");
+    assert_eq!(vram_suffix(Some(0), 16 * gib), " / 16.0 GiB budget");
+    assert_eq!(vram_suffix(Some(0), 0), " GiB");
+    let bold = TextStyle::new(Face::Bold, BODY.size);
+    for target in [None, Some(128 * gib)] {
+        let suffix = vram_suffix(target, 128 * gib);
+        let width = measure("VRAM used", bold) + measure("128.0", bold) + measure(&suffix, BODY);
+        assert!(width + 8.0 <= BAR.width, "VRAM row needs {width} pixels");
+    }
+}
+
 fn vram(c: &mut Canvas, t: &Theme, memory: &Vram) {
     card(c, t, VRAM);
     let y = VRAM.y + 24.0;

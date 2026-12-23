@@ -3,8 +3,8 @@ use std::collections::VecDeque;
 use super::*;
 
 // Synthetic streams and GDK BCPackDecompress results from @wish131400
-// (bogdycity/bogdy#1855), via @SergeAx in skuza-oss/bogdy#470, GPL-3.0-or-later.
-// https://github.com/SergeAx/bogdy/blob/f099b08011fc508d6c58969e36fb8616b28046ce/crates/bogdy-formats/src/bcpack.rs#L50-L62
+// (bogdycity/bogdy#1855), via @SergeAx in skuza-oss/vodka#470, GPL-3.0-or-later.
+// https://github.com/SergeAx/vodka/blob/f099b08011fc508d6c58969e36fb8616b28046ce/crates/bogdy-formats/src/bcpack.rs#L50-L62
 fn check_gdk_block(bc: u8, packed: &[u8; 72], expected: [u8; 8]) {
     let fast = crate::bcpack::Tables::parse_with(BUILTIN, false).unwrap();
     let mut out = [0x71; 8];

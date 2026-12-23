@@ -1,8 +1,8 @@
 VI-Ultrawide
 ============
 
-BOGDY's ultrawide support (launcher: Graphics > Ultrawide, or BOGDY_ULTRAWIDE=1)
-is VI-Ultrawide v0.1.9 by outcome, built into bogdy.exe from its source
+VODKA's ultrawide support (launcher: Graphics > Ultrawide, or BOGDY_ULTRAWIDE=1)
+is VI-Ultrawide v0.1.9 by outcome, built into vodka.exe from its source
 (commit 2368fc4).
 
 Project: https://github.com/outcome/VI-Ultrawide

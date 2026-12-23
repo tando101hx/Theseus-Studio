@@ -18,16 +18,27 @@ extern "system" fn create_device(
     out: *mut *const Object,
 ) -> HRESULT {
     bogdy_gpu::resource::use_allocator(super::xmem::XMemAlloc, super::xmem::XMemFree);
-    bogdy_gpu::on_failure(host_gpu_failed);
+    bogdy_gpu::on_failure(save_gpu_failure, host_gpu_failed);
     bogdy_gpu::on_window_gone(super::lifecycle::window_gone);
     device::create(adapter, parameters, iid, out)
 }
 
-/// A host GPU failure ends the run like a crash: reported to the crash log,
+/// The crash log gets a host GPU failure when it is found, and again with
+/// each thing learned of it: the last record of a run counts.
+fn save_gpu_failure(what: &str) {
+    bogdy_loader::save_crash(&gpu_failure(what));
+}
+
+fn gpu_failure(what: &str) -> String {
+    format!("bogdy: host GPU failure: {what}")
+}
+
+/// A host GPU failure, saved before, ends the run like a crash: printed,
 /// then the process ends as the console ends a title.
 fn host_gpu_failed(what: &str) -> ! {
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
-    bogdy_loader::log_crash(&format!("bogdy: host GPU failure: {what}"));
+    bogdy_core::logging::flush();
+    bogdy_loader::print_crash(&gpu_failure(what));
     super::gameinput::shutdown();
     const DXGI_ERROR_DEVICE_REMOVED: u32 = 0x887A_0005;
     // SAFETY: ends our own process.
@@ -43,6 +54,7 @@ pub fn use_shader_cache(dir: std::path::PathBuf) {
     bogdy_gpu::shader_cache::use_shader_cache(dir);
 }
 
+pub use bogdy_gpu::{card_wait_standing, notices_from};
 pub use bogdy_gpu::pipeline::{save_pipeline_cache, stacks_at_stall, wait_until_all_made};
 /// Offline shader cache warming helpers (`bogdy prepare-shaders`).
 pub use bogdy_gpu::shader_cache::{
