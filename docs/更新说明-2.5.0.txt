@@ -1,4 +1,4 @@
-﻿Theseus Studio 2.5.0 更新说明（2026-12-23）
+Theseus Studio 2.5.0 更新说明（2026-12-23）
 
 【核心升级】
 - 引擎基线升级到 VODKA v0.9.1：整合 v0.9.0 / v0.9.1 的帧节奏、Reflex、GPU 提交、DirectStorage 流式、显存与低内存保护、驱动缓存、脚本保护、图形与着色器修复。
@@ -21,4 +21,9 @@
 - 已部署社区 OpenRR/OptiScaler AMD 运行库到 Theseus 根目录（dxgi.dll、OptiScaler/、openrr-amd/、nvngx_dlssd.dll 等），并设置用户环境变量 BOGDY_SPOOF_NVIDIA=1。
 - 本机 RX 9070 XT：完全退出旧启动器和游戏后重新启动；启动器或 F10 选择 DLSS、开启光线重建与「原始反射（RR）」。建议帧生成先关闭或 XeSS。详见「A卡光线重构-OpenRR.txt」。
 - 该路径来自社区补丁（RX 9060 XT 实测），本机尚未实际进游戏验证；RDNA2/3 不保证有可用内核。
-- 原生 XeSS 帧生成模块与 xess 目录运行库仍在；本次底层升级只保留了生成路径，原 HUDless 预 UI 分离接线未恢复，属于已知回退面。
+- 原生 XeSS 帧生成模块与 xess 目录运行库仍在，预 UI HUDless 捕获已恢复（见文末修订）。
+
+【v2.5.0 修订：原生 XeSS 帧生成 HUDless 恢复】
+- 已重新接通原生 XeSS MFG 的预 UI HUDless 捕获：接口合成绘制前复制干净画面，提交时登记，呈现时交给 XeSS-FG 做 UI 合成；恢复原来的 HUD 排除/无鬼影质感。
+- 恢复 draw.rs 的预接口绘制捕获、host.rs 的 submitted/presented/tag 调用（tag 传入真实 has_pre_ui）。xefg/xepacing/xeunlock 与 xess 目录运行库保持不变。
+- 本次引擎 SHA-256：bbff0e160b754bd7f0dc439728f2897c20bb7c78bcd8cca15a23468b3d1bbff8。

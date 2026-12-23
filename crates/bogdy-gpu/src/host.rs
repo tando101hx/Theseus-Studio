@@ -17551,6 +17551,7 @@ impl Host {
                 // leave are the textures' from here.
                 list.layouts_submitted();
                 lists.push(Some((*list.list).clone()));
+                crate::hudless::submitted(list.take_hudless());
                 carried::sent(list.segments());
             }
             if send_title_list && can_append_prelude(unique && fold_barriers, write_mark, separate) && list.pending_close() {
@@ -23029,6 +23030,17 @@ impl Host {
                 }
             }
         }
+        // Theseus native XeSS/DLSS-G HUDless: consume the pre-UI copy captured
+        // just before the title's interface composite on the raw presented
+        // texture. Always consume it so a stale copy cannot leak a frame.
+        let raw_shown_tex = &shown.texture;
+        let pre_ui_hudless = crate::hudless::presented(raw_shown_tex).filter(|h| {
+            over.is_empty() && !crate::hudless::disabled() && {
+                // SAFETY: live texture created in the swap chain's format family.
+                let d = unsafe { h.GetDesc() };
+                d.Width as u32 == width && d.Height == height
+            }
+        });
         // Select one scene for generation, both warp paths, readbacks and direct
         // presentation. The title keeps its unmodified image and temporal history.
         let enhanced = crate::dlss::nr::present(self, shown, size, format);
@@ -23142,8 +23154,21 @@ impl Host {
                 copy.hold(Box::new(w.clone()));
             }
             if xefg {
-                if let Some(inputs) = crate::xefg::tag(list, texture, D3D12_RESOURCE_STATE_COPY_SOURCE, [width, height], false) {
-                    copy.hold(Box::new(inputs));
+                if let Some(ref pre_ui) = pre_ui_hudless {
+                    // Single-plane Series X mode: tag the clean pre-UI capture,
+                    // leaving the HUD-containing frame in `back` for XeSS FG to
+                    // composite the interface without ghosting.
+                    let pre_ui_tex = pre_ui.as_ref();
+                    list.ResourceBarrier(&[transition(pre_ui_tex, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)]);
+                    if let Some(inputs) = crate::xefg::tag(list, pre_ui_tex, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, [width, height], true) {
+                        copy.hold(Box::new(inputs));
+                    }
+                    list.ResourceBarrier(&[transition(pre_ui_tex, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST)]);
+                    copy.hold(Box::new(pre_ui.clone()));
+                } else {
+                    if let Some(inputs) = crate::xefg::tag(list, texture, D3D12_RESOURCE_STATE_COPY_SOURCE, [width, height], !over.is_empty()) {
+                        copy.hold(Box::new(inputs));
+                    }
                 }
             }
             if drawn {
