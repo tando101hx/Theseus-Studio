@@ -58,6 +58,12 @@ pub(super) fn groups(tab: Tab) -> &'static [Group] {
     }
 }
 
+/// Controls kept out of the F10 menu. Their game definitions still parse and
+/// apply the settings for the launcher and for existing profiles; F10 simply
+/// offers no row that can change them. The DLSS 5 switch and its dependent
+/// resolution slider are gated together so the slider cannot appear alone.
+pub(super) const HIDDEN_FROM_F10: &[&str] = &["neural_rendering", "neural_rendering_scale"];
+
 
 /// Restored 1.x look options: ray tracing, picture mode, exposure and upscaler switches.
 const RT_LOOK: Group = Group {
@@ -619,6 +625,9 @@ pub(super) fn order(def: &Setting) -> Vec<usize> {
 }
 
 pub(super) fn relevant(key: &str, value: &dyn Fn(&str) -> f64) -> bool {
+    if HIDDEN_FROM_F10.contains(&key) {
+        return false;
+    }
     entry(key).is_none_or(|e| (e.visible)(value))
 }
 
@@ -713,7 +722,6 @@ mod tests {
             ("upscaler_sharpening", "upscaler", true),
             ("scaling_mode", "upscaler", false),
             ("frame_generator", "frame_generation", true),
-            ("neural_rendering_scale", "neural_rendering", true),
             ("gamma", "hdr", false),
             ("hdr_peak_brightness", "hdr", true),
             ("hdr_brightness", "hdr", true),
@@ -742,5 +750,20 @@ mod tests {
                 assert_eq!(shown, upscaler > 0.0 && strength > 0.0);
             }
         }
+    }
+
+    #[test]
+    fn dlss5_controls_are_hidden_from_f10_but_remain_game_settings() {
+        for key in HIDDEN_FROM_F10 {
+            assert!(definitions().any(|setting| setting.key == *key), "{key} must stay defined");
+            assert!(entry(key).is_some(), "{key} keeps its display metadata");
+            for enabled in [0.0, 1.0] {
+                assert!(!relevant(key, &|_| enabled), "{key} must never surface in F10");
+            }
+        }
+        assert!(HIDDEN_FROM_F10.contains(&"neural_rendering"));
+        assert!(HIDDEN_FROM_F10.contains(&"neural_rendering_scale"));
+        let neural = definitions().find(|setting| setting.key == "neural_rendering").unwrap();
+        assert_eq!(kind(neural), Kind::Switch);
     }
 }
