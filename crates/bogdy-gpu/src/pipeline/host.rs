@@ -1139,6 +1139,33 @@ impl HostPipeline {
     }
 }
 
+/// Adapted from VIctory Bogdy v3.1.0 (#303, #334). On RDNA 3 the LOD cable
+/// draw (mesh 38ad582f523fd7cf, pixel d42a2d8a9d2c954a) can hang the GPU
+/// with conservative rasterization. Theseus defaults to auto. An explicit
+/// on or unknown value preserves the original state on every adapter.
+fn mesh_conservative_off(setting: Option<&str>, rdna3: bool) -> bool {
+    match setting.map(str::trim) {
+        None => rdna3,
+        Some(v) if v.eq_ignore_ascii_case("auto") => rdna3,
+        Some(v) => v == "0" || v.eq_ignore_ascii_case("off"),
+    }
+}
+
+/// Keep the effective rasterizer and its disk-cache identity together.
+/// The shared title state and its cached description must stay unchanged.
+fn mesh_raster_state(
+    mut raster: D3D12_RASTERIZER_DESC,
+    state: Cow<'_, str>,
+    disable: bool,
+) -> (D3D12_RASTERIZER_DESC, Cow<'_, str>) {
+    if disable && raster.ConservativeRaster == D3D12_CONSERVATIVE_RASTERIZATION_MODE_ON {
+        raster.ConservativeRaster = D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF;
+        (raster, Cow::Owned(format!("{state} conservative off")))
+    } else {
+        (raster, state)
+    }
+}
+
 // Keep the cache-pinned builder independent of the runtime binding metadata.
 use super::{blobs, quad_mask_stage, samplers};
 mod builder {
@@ -1877,6 +1904,18 @@ impl HostPipeline {
             Cow::Borrowed(g.describe())
         };
         if mesh.is_some() {
+            let disable = g.rasterizer.ConservativeRaster == D3D12_CONSERVATIVE_RASTERIZATION_MODE_ON
+                && mesh_conservative_off(
+                    std::env::var("BOGDY_MESH_CONSERVATIVE").ok().as_deref(),
+                    crate::vendor::is_rdna3(),
+                );
+            let (raster, state) = mesh_raster_state(g.rasterizer, state, disable);
+            if disable {
+                static SEEN: AtomicU8 = AtomicU8::new(0);
+                if SEEN.fetch_update(Relaxed, Relaxed, |n| (n < 8).then_some(n + 1)).is_ok() {
+                    tracing::info!(?shaders, "host mesh pipeline: conservative raster off (BOGDY_MESH_CONSERVATIVE)");
+                }
+            }
             // "triangles": the stream names its topology (`mesh_pipeline`).
             let name = super::blobs::name(
                 "mesh triangles",
@@ -1887,7 +1926,7 @@ impl HostPipeline {
             // Before the host compiles it: a crash in the driver's compiler
             // leaves this line without the "made" line after it.
             tracing::trace!(?shaders, "host pipeline: creating");
-            let pso = match mesh_pipeline(&host.device, &root, code(0), code(1), g, sample_mask, depth_bounds, &name) {
+            let pso = match mesh_pipeline(&host.device, &root, code(0), code(1), g, raster, sample_mask, depth_bounds, &name) {
                 Ok(pso) => pso,
                 Err(e) => return rejected("mesh", e),
             };
@@ -2248,6 +2287,7 @@ fn mesh_pipeline(
     ms: D3D12_SHADER_BYTECODE,
     ps: D3D12_SHADER_BYTECODE,
     g: &GraphicsState,
+    raster: D3D12_RASTERIZER_DESC,
     sample_mask: u32,
     depth_bounds: bool,
     name: &str,
@@ -2274,7 +2314,7 @@ fn mesh_pipeline(
             ps: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS, ps),
             blend: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND, host_blend(&g.blend, &g.targets)),
             mask: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_MASK, sample_mask),
-            raster: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER, g.rasterizer),
+            raster: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER, raster),
             depth,
             targets: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS, g.targets),
             dsv: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT, g.depth_format),
@@ -2293,7 +2333,7 @@ fn mesh_pipeline(
             ps: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS, ps),
             blend: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND, host_blend(&g.blend, &g.targets)),
             mask: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_MASK, sample_mask),
-            raster: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER, g.rasterizer),
+            raster: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER, raster),
             depth: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL1, g.depth1()),
             targets: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS, g.targets),
             dsv: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT, g.depth_format),
@@ -2529,6 +2569,46 @@ fn root_signature(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mesh_conservative_policy_defaults_to_auto() {
+        for rdna3 in [false, true] {
+            for value in [None, Some("auto"), Some(" AUTO ")] {
+                assert_eq!(mesh_conservative_off(value, rdna3), rdna3);
+            }
+            for value in ["1", "on", " ON ", "unknown", ""] {
+                assert!(!mesh_conservative_off(Some(value), rdna3));
+            }
+            for value in ["0", "off", " Off "] {
+                assert!(mesh_conservative_off(Some(value), rdna3));
+            }
+        }
+    }
+
+    #[test]
+    fn mesh_conservative_cache_tracks_only_effective_changes() {
+        let mut g = GraphicsState::default();
+        g.rasterizer.ConservativeRaster = D3D12_CONSERVATIVE_RASTERIZATION_MODE_ON;
+        g.rasterizer.DepthBias = 7;
+        let original = g.describe().to_owned();
+        for suffix in ["", " quad mask"] {
+            let state = format!("{original}{suffix}");
+            let name = |s: &str| super::blobs::name("mesh triangles", b"root", &[b"ms", b"ps"], s);
+            let (kept, same) = mesh_raster_state(g.rasterizer, Cow::Borrowed(&state), false);
+            assert_eq!(kept.ConservativeRaster, D3D12_CONSERVATIVE_RASTERIZATION_MODE_ON);
+            assert_eq!(same, state);
+            let (off, changed) = mesh_raster_state(g.rasterizer, Cow::Borrowed(&state), true);
+            assert_eq!(off.ConservativeRaster, D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF);
+            assert_eq!(off.DepthBias, 7);
+            assert_eq!(off.CullMode, kept.CullMode);
+            assert_ne!(name(&same), name(&changed));
+            assert_eq!(changed, format!("{state} conservative off"));
+            let (_, unchanged) = mesh_raster_state(off, Cow::Borrowed(&state), true);
+            assert_eq!(unchanged, state);
+        }
+        assert_eq!(g.rasterizer.ConservativeRaster, D3D12_CONSERVATIVE_RASTERIZATION_MODE_ON);
+        assert_eq!(g.describe(), original);
+    }
 
     fn guard_shader(stage: &'static str, hash: &str) -> Arc<Shader> {
         Arc::new(Shader {
