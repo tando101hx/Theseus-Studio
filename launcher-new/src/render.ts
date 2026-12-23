@@ -300,7 +300,7 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
     }
     if (key === 'neural_rendering_scale' && !enabled) return { disabled: true, offHint: t('Turn on {0} first.', t('Neural Rendering')) }
   }
-  if (!isNvidiaGpu() && ['dlssPreset', 'dlssInt8', 'ray_reconstruction', 'reflex', 'mfgUnlocker', 'useMfgUnlocker'].includes(key)) {
+  if (!isNvidiaGpu() && ['dlssPreset', 'dlssInt8', 'reflex', 'mfgUnlocker', 'useMfgUnlocker'].includes(key)) {
     return { disabled: true, offHint: t('DLSS needs an RTX card. FSR works on most GPUs.') }
   }
   if (key === 'upscaler_mode' || key === 'upscaler_sharpening') {
@@ -353,9 +353,11 @@ function renderSegmentedHtml(
   disabled = false,
 ): string {
   const label = kind === 'setting' ? state.definitions.get(key)?.label : launchFields.find(f => f.key === key)?.label
-  if (!isNvidiaGpu() && (key === 'upscaler' || key === 'frame_generator')) {
+  // Theseus AMD OpenRR experiment: the installed OptiScaler/OpenRR runtime
+  // intercepts DLSS RR. Keep non-RR NVIDIA-only options gated, but let Radeon
+  // choose DLSS as the upscaler and enable Ray Reconstruction / Raw reflections.
+  if (!isNvidiaGpu() && key === 'frame_generator') {
     options = options.filter(option => option.value !== 'dlss')
-    if (key === 'upscaler' && current === 'dlss') current = 'default'
   }
   if (key === 'frame_generation' && options.some(opt => opt.value === current && opt.disabled)) current = '2x'
   if (key === 'upscaler_sharpener' && (settingValue('upscaler') === 'fsr' || !isNvidiaGpu())) {

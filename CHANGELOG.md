@@ -1,4 +1,4 @@
-# Changelog
+﻿# Changelog
 
 ## [2.5.0] - 2026-12-23
 
@@ -13,6 +13,9 @@
 - **D16_S8 depth bias** is saturated ×256 when mapped to D24 on the host (LMB / VIctory Bogdy fix, `BOGDY_D16_BIAS=0`/`off` disables), fixing concentric headlight shadow bands.
 - **VIctory Bogdy v3.1 CHILD_GUARD** skips child entities with a null vtable on AMD (`BOGDY_CHILD_GUARD=0` disables).
 - Restored Theseus host RT lite (`BOGDY_RT_REFIT_EVERY`), native PS5 Pro `0xCAFE_BABE` hook call and F10/F9 Simplified Chinese coverage on the merged base.
+
+### Experimental
+- `BOGDY_SPOOF_NVIDIA=1` bypasses only the engine's NVIDIA vendor gates for DLSS/Ray Reconstruction preparation and Raw reflections so a non-NVIDIA adapter can test whether an installed NGX runtime accepts it. Rendering policy remains the real adapter's. NVIDIA's signed runtime is not bundled and may refuse the device; this does not emulate NVIDIA hardware or guarantee Ray Reconstruction output on Radeon.
 
 ### Notes
 - First start refreshes the shader/pipeline cache and prepares updated replacement shaders.

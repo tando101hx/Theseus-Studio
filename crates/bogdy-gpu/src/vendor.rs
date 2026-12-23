@@ -535,6 +535,20 @@ pub(crate) fn nvidia() -> bool {
     policy().vendor == Vendor::Nvidia
 }
 
+/// Experimental diagnostic: `BOGDY_SPOOF_NVIDIA=1` lets the NVIDIA feature
+/// gates (DLSS/Ray Reconstruction preparation and Raw reflections) proceed on
+/// another vendor so the actual NGX runtime gets a chance to answer. The
+/// adapter and all rendering policy stay the real ones; NVIDIA's runtime is
+/// still responsible for accepting or refusing the device.
+pub fn spoof_nvidia() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("BOGDY_SPOOF_NVIDIA").is_ok_and(|v| {
+            matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes")
+        })
+    })
+}
+
 /// Graphics shaders on NVIDIA use a runtime-zero CBV row offset (#2811).
 /// Queries the published translator fact so offline/stand-in and live hosts agree.
 pub(crate) fn dynamic_graphics_user_rows() -> bool {

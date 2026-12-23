@@ -1,0 +1,36 @@
+Theseus Studio 2.5.0 — A 卡光线重建 / 原始反射（RR）OpenRR 实验路径
+
+一、原理
+社区补丁证明 NVIDIA DLSS Ray Reconstruction 的输入可以被第三方 OpenRR 转译到 AMD RDNA4（ACO gfx1200/gfx1201）。本次部署采用同一方案：
+  - Theseus 引擎：BOGDY_SPOOF_NVIDIA=1 只放行 DLSS 准备与 Raw reflections 的厂商门禁，真实渲染策略仍是 AMD。
+  - 运行时：OptiScaler 的 dxgi.dll 代理 + plugins/openrr-amd.asi + OptiScaler.ini + openrr-amd.ini + openrr-amd/ + nvngx_dlssd.dll 310.9.1.0。
+  - VODKA v0.9.1 在 AMD 上已默认 keep_blas_compaction=true，原始反射的 own compaction 前提已满足。
+
+二、文件位置
+全部放在 G:\GTA\Theseus（与 Theseus-Engine.exe 同级）：
+  dxgi.dll
+  OptiScaler.ini
+  OptiScaler/
+  nvngx_dlssd.dll
+  openrr-amd.ini
+  openrr-amd/
+更新/完整包已带这些运行库；GitHub 源码仓库不提交第三方二进制。
+
+三、开启
+  1. 关闭旧游戏与启动器，新开启动器/F10（环境变量 BOGDY_SPOOF_NVIDIA=1 已设为当前用户变量，若老启动器尚未继承请重新登录或重启资源管理器）。
+  2. 启动器（或 F10）：上采样选 DLSS（界面显示 DLSS），打开 Ray Reconstruction / 光线重建。
+  3. F10：「原始反射（RR）」独立开关选开。
+  4. 必须完全重启游戏；原始反射只在启动时装配。
+  5. 建议帧生成先用 XeSS 或关闭。参考补丁报告 FSR FG 与 RR 混用会导致反复降级与闪烁，不能作为稳定组合。
+
+四、如何确认
+  - 游戏日志/引擎 stdout 搜索 BOGDY_SPOOF_NVIDIA、BOGDY_RR_RAW_ARM、BOGDY_RR_RAW_STAMP_VERDICT、rrraw；成功应看到 raw=true / reconstructed=true。
+  - G:\GTA\Theseus\openrr-amd.log 参考补丁说明应出现 Check passed、D3D12 Ray Reconstruction feature created、gfx 内核记录（本机日志名以实际为准，也可查 OptiScaler 日志）。
+  - 若仍报 “DLSS requires an NVIDIA adapter”，说明运行的是旧引擎，检查 Theseus-Engine.exe 哈希应为 5e8312d1… 或在设置的用户环境变量中设置 BOGDY_SPOOF_NVIDIA=1 后重开。
+
+五、限制与回退
+  - 仅验证方向来自社区补丁：RX 9060 XT / RDNA4 / 1440p / 标题 1.0.2.1，约 25–34 FPS；本机为 RX 9070 XT，同属 RDNA4，但本次没有实际进入游戏完成验证。
+  - OpenRR 内置 ACO 内核目录为 gfx1200/gfx1201；RDNA2/3 是否有可运行内核不在随附补丁保证内。
+  - 高负载、首次现场编译 ACO 内核、切分辨率后可能出现卡顿或 DEVICE_HUNG；补丁作者记录过一次。
+  - 回退：删除/重命名 Theseus 目录中的 dxgi.dll、nvngx_dlssd.dll、OptiScaler.ini、openrr-amd.ini、OptiScaler/、openrr-amd/；取消用户环境变量 BOGDY_SPOOF_NVIDIA；启动器改回 FSR/XeSS 并关闭原始反射。
+  - OptiScaler/OpenRR/OpenRR 内核/NVIDIA dlssd DLL 的许可证与版权归各作者所有，随运行库附带原始许可/声明文件。补丁来源：用户提供的「A卡用 LMB Beerrr开启补丁.zip」。

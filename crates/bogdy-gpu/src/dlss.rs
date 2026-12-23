@@ -934,8 +934,11 @@ fn rr_runtime_present(model: Option<&str>) -> bool {
 pub fn prepare() -> Result<String, String> {
     let _zone = bogdy_tracy::zone!("upscaler: prepare");
     let host = crate::host::host().ok_or("no host D3D12 device")?;
-    if crate::vendor::policy().vendor != crate::vendor::Vendor::Nvidia {
+    if crate::vendor::policy().vendor != crate::vendor::Vendor::Nvidia && !crate::vendor::spoof_nvidia() {
         return Err("DLSS requires an NVIDIA adapter".to_owned());
+    }
+    if crate::vendor::spoof_nvidia() && crate::vendor::policy().vendor != crate::vendor::Vendor::Nvidia {
+        tracing::warn!("BOGDY_SPOOF_NVIDIA is on: trying NVIDIA NGX on a non-NVIDIA adapter; refusal is expected unless a compatible runtime accepts it");
     }
     let (module, core) = load_core()?;
     let init = export(module, c"NVSDK_NGX_D3D12_Init_ProjectID")?;
