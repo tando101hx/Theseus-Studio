@@ -1,0 +1,24 @@
+﻿Theseus Studio 2.5.0 更新说明（2026-12-23）
+
+【核心升级】
+- 引擎基线升级到 VODKA v0.9.1：整合 v0.9.0 / v0.9.1 的帧节奏、Reflex、GPU 提交、DirectStorage 流式、显存与低内存保护、驱动缓存、脚本保护、图形与着色器修复。
+- 加入 VODKA 上游版 Raw reflections（原始反射，RR）与 Ray Reconstruction guides；默认关闭，由 F10 和启动器独立开关控制。仅支持 NVIDIA RTX + DLSS 光线重建。
+- 合入 VIctory Bogdy v3.1 的空子实体保护（BOGDY_CHILD_GUARD，AMD 默认开启，可用 =0 关闭）。
+- 合入 LMB / VIctory Bogdy 的 D16_S8 深度偏置修复（头灯同心阴影环；BOGDY_D16_BIAS=0 可关）。
+- RDNA3 网格管线默认关闭保守光栅化，缓解 RX 7000 在特定网格绘制处的设备挂起（BOGDY_MESH_CONSERVATIVE=1 恢复游戏原状）。
+
+【界面与设置】
+- F10 的 DLSS 5 神经渲染开关与全部相关调节项已隐藏，不再误触。
+- 原始反射（RR）改为独立开关，F10 与启动器同步，中文界面完整翻译。
+- 新增平滑帧节奏、纹理锐度、16 倍各向异性过滤、全细节反射等 VODKA 设置，并提供中文说明。
+- 版本号更新为 2.5.0。
+
+【安装】
+- 完整版：解压 Theseus-Studio-2.5.0 文件夹后运行 Theseus-Launcher.exe。
+- 更新包：解压到现有 Theseus 目录并覆盖同名文件；首次启动会按新版刷新着色器/管线缓存。
+
+【A 卡光线重构 / 原始反射（RR）补充】
+- 已部署社区 OpenRR/OptiScaler AMD 运行库到 Theseus 根目录（dxgi.dll、OptiScaler/、openrr-amd/、nvngx_dlssd.dll 等），并设置用户环境变量 BOGDY_SPOOF_NVIDIA=1。
+- 本机 RX 9070 XT：完全退出旧启动器和游戏后重新启动；启动器或 F10 选择 DLSS、开启光线重建与「原始反射（RR）」。建议帧生成先关闭或 XeSS。详见「A卡光线重构-OpenRR.txt」。
+- 该路径来自社区补丁（RX 9060 XT 实测），本机尚未实际进游戏验证；RDNA2/3 不保证有可用内核。
+- 原生 XeSS 帧生成模块与 xess 目录运行库仍在；本次底层升级只保留了生成路径，原 HUDless 预 UI 分离接线未恢复，属于已知回退面。
